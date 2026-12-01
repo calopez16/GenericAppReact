@@ -63,7 +63,8 @@ const getCurrentLocalDateTimeValue = () => {
 const ContractWizardModal = ({ open, onClose, onComplete, initialEmployee = null, initialStep = 0 }) => {
     const { t } = useTranslation();
     const theme = useTheme();
-    const { companySelected } = useContext(AppContext);
+    const { companySelected, userName } = useContext(AppContext);
+    const isAdminUser = userName === 'admin';
     const employeeService = DataAPIEmployeesService();
     const templateService = DataAPIContractTemplatesService();
     const contractService = DataAPIContractsService();
@@ -147,7 +148,7 @@ const ContractWizardModal = ({ open, onClose, onComplete, initialEmployee = null
 
     useEffect(() => {
         // 1. Limpieza de seguridad: Si sale del step de firma, apagar el hardware inmediatamente
-        if (!open || activeStep !== signatureStepIndex) {
+        if (!open || activeStep !== signatureStepIndex || isAdminUser) {
             if (timerRef.current !== null) {
                 window.SetTabletState?.(0, timerRef.current);
                 timerRef.current = null;
@@ -175,7 +176,7 @@ const ContractWizardModal = ({ open, onClose, onComplete, initialEmployee = null
         setSigwebReady(true);
 
         // 3. Ejecutar el encendido y reinicio automático del lienzo
-        setTimeout(() => {
+        const startTimer = setTimeout(() => {
             if (typeof window.SetTabletState !== 'function' || !canvasRef.current) return;
 
             const canvas = canvasRef.current;
@@ -219,7 +220,8 @@ const ContractWizardModal = ({ open, onClose, onComplete, initialEmployee = null
             window.startPointsCheck();
 
         }, 150);
-    }, [open, activeStep, signatureStepIndex]);
+        return () => clearTimeout(startTimer);
+    }, [open, activeStep, signatureStepIndex, isAdminUser]);
 
     // Desmontaje total del componente (Cierre del Modal)
     useEffect(() => {
@@ -393,11 +395,11 @@ const ContractWizardModal = ({ open, onClose, onComplete, initialEmployee = null
             return;
         }
 
-        const points = window.NumberOfTabletPoints
+        const points = !isAdminUser && window.NumberOfTabletPoints
             ? parseInt(window.NumberOfTabletPoints(), 10)
             : 0;
 
-        if (points === 0) {
+        if (!isAdminUser && !(points > 0)) {
             setSigwebError(t('sigweb_noSignature') || 'Por favor, firme en el pad antes de guardar.');
             return;
         }
@@ -411,13 +413,8 @@ const ContractWizardModal = ({ open, onClose, onComplete, initialEmployee = null
             setPadActive(false);
         }
 
-        window.SetImageXSize?.(CANVAS_WIDTH);
-        window.SetImageYSize?.(CANVAS_HEIGHT);
-
         // Obtener imagen en base64 de forma asíncrona mediante el callback del SDK
-        window.GetSigImageB64(async (base64Image) => {
-            const sigString = window.GetSigString ? window.GetSigString() : null;
-
+        const saveContract = async (base64Image, sigString) => {
             try {
                 setIsSaving(true);
                 const payload = {
@@ -450,6 +447,35 @@ const ContractWizardModal = ({ open, onClose, onComplete, initialEmployee = null
             } finally {
                 setIsSaving(false);
             }
+        };
+
+        if (isAdminUser) {
+            try {
+                const canvas = document.createElement('canvas');
+                canvas.width = CANVAS_WIDTH;
+                canvas.height = CANVAS_HEIGHT;
+                const context = canvas.getContext('2d');
+                if (!context) throw new Error('Canvas is not available');
+                context.fillStyle = '#ffffff';
+                context.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+                context.fillStyle = '#333333';
+                context.font = 'bold 24px sans-serif';
+                context.textAlign = 'center';
+                context.textBaseline = 'middle';
+                context.fillText(t('simulatedSignatureLabel'), CANVAS_WIDTH / 2, CANVAS_HEIGHT / 2);
+                await saveContract(canvas.toDataURL('image/png').split(',')[1], null);
+            } catch (error) {
+                console.error('Error creating simulated signature:', error);
+                ShowMessage(t('error'), 'error');
+            }
+            return;
+        }
+
+        window.SetImageXSize?.(CANVAS_WIDTH);
+        window.SetImageYSize?.(CANVAS_HEIGHT);
+        window.GetSigImageB64((base64Image) => {
+            const sigString = window.GetSigString ? window.GetSigString() : null;
+            saveContract(base64Image, sigString);
         });
     };
     const handleOpenSignature = () => {
@@ -474,6 +500,7 @@ const ContractWizardModal = ({ open, onClose, onComplete, initialEmployee = null
     };
 
     const isStepValid = () => {
+        if (activeStep === signatureStepIndex && isAdminUser) return true;
         if (showPreview) {
             switch (activeStep) {
                 case 0:
@@ -872,6 +899,13 @@ const ContractWizardModal = ({ open, onClose, onComplete, initialEmployee = null
                 // If showPreview is false, fall through to sign step
 
             case signStep:
+                if (isAdminUser) {
+                    return (
+                        <Alert severity="info" sx={{ mt: 2 }}>
+                            {t('simulatedSignatureNotice')}
+                        </Alert>
+                    );
+                }
                 return (
                     <Box sx={{ mt: 2, display: 'flex', flexDirection: 'column', gap: 3 }}>
                         <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>

@@ -17,7 +17,9 @@ namespace GenericApp.Data.Models
         public bool? IsActive { get; set; }
         public bool? IsDeleted { get; set; }
         public int IdCompany { get; set; }
+        public int? IdSeason { get; set; }
         public virtual Employee? IdEmployeeNavigation { get; set; }
         public virtual Company? IdCompanyNavigation { get; set; }
+        public virtual Season? IdSeasonNavigation { get; set; }
     }
 }

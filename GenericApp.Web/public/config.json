@@ -1,3 +1,3 @@
 {
-  "apiBaseUrl": "http://192.168.2.11/Contratos/Api"
+  "apiBaseUrl": "https://localhost:7087"
 }

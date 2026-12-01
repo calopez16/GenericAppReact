@@ -27,6 +27,10 @@ export const DataAPIContractsService = () => {
             if (showNoContract) url += `&showNoContract=true`;
             return GET(url);
         },
+        getPendingEmployees: (pageNumber, pageSize, searchTerm, idCompany) => {
+            const params = new URLSearchParams({ pageNumber, pageSize, searchTerm, idCompany });
+            return GET(`${moduleSource}/pending-employees?${params}`);
+        },
         getPdfById: (id) => GET(`${moduleSource}/pdf/${id}`, { responseType: 'blob' }),
         getPreview: (data) => POST(`${moduleSource}/preview`, data, { responseType: 'blob' }),
         downloadZip: (ids) => POST(`${moduleSource}/download-zip`, ids, { responseType: 'blob' }),

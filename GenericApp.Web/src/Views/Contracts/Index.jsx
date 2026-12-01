@@ -15,16 +15,17 @@ import {
     Tooltip,
     Tabs,
     Tab,
-    FormControlLabel,
-    Checkbox,
     Stack,
-    Collapse
+    Alert
 } from '@mui/material';
+import Grid from '@mui/material/Grid';
 import SearchIcon from '@mui/icons-material/Search';
 import AddIcon from '@mui/icons-material/Add';
 import EditDocumentIcon from '@mui/icons-material/EditDocument';
 import CloseIcon from '@mui/icons-material/Close';
-import FilterListIcon from '@mui/icons-material/FilterList';
+import EventNoteIcon from '@mui/icons-material/EventNote';
+import HourglassEmptyIcon from '@mui/icons-material/HourglassEmpty';
+import TaskAltIcon from '@mui/icons-material/TaskAlt';
 import PeopleIcon from '@mui/icons-material/People';
 import FolderZipIcon from '@mui/icons-material/FolderZip';
 import { AppContext } from '@helpers/AppContext';
@@ -35,17 +36,10 @@ import ConfirmationModal from '@layout/ConfirmationModal';
 import ContractsCardList from '@views/Contracts/ContractsCardList';
 import ContractsTableList from '@views/Contracts/ContractsTableList';
 import ContractWizardModal from '@views/Contracts/ContractWizardModal';
-import EmployeeContractsTableList from '@views/Contracts/EmployeeContractsTableList';
+import PendingEmployeesList from '@views/Contracts/PendingEmployeesList';
 
 const EMP_CACHE_KEY = 'contracts_emp_filters';
 const CONTRACT_CACHE_KEY = 'contracts_tab_filters';
-
-const getDefaultDateFrom = () => {
-    const d = new Date();
-    d.setFullYear(d.getFullYear() - 1);
-    return d.toISOString().split('T')[0];
-};
-const getDefaultDateTo = () => new Date().toISOString().split('T')[0];
 
 function ContractsIndex() {
     const { t } = useTranslation();
@@ -65,18 +59,8 @@ function ContractsIndex() {
         try { return JSON.parse(localStorage.getItem(EMP_CACHE_KEY))?.searchTerm ?? ''; } catch { return ''; }
     });
     const [empDebouncedSearch, setEmpDebouncedSearch] = useState(empSearchTerm);
-    const [empDateFrom, setEmpDateFrom] = useState(() => {
-        try { return JSON.parse(localStorage.getItem(EMP_CACHE_KEY))?.dateFrom ?? getDefaultDateFrom(); } catch { return getDefaultDateFrom(); }
-    });
-    const [empDateTo, setEmpDateTo] = useState(() => {
-        try { return JSON.parse(localStorage.getItem(EMP_CACHE_KEY))?.dateTo ?? getDefaultDateTo(); } catch { return getDefaultDateTo(); }
-    });
-    const [empShowNoContract, setEmpShowNoContract] = useState(() => {
-        try {
-            const cached = JSON.parse(localStorage.getItem(EMP_CACHE_KEY));
-            return cached?.showNoContract ?? true;
-        } catch { return true; }
-    });
+    const [seasonSummary, setSeasonSummary] = useState(null);
+    const [empError, setEmpError] = useState(false);
     const [empLoading, setEmpLoading] = useState(true);
     const [empRefreshKey, setEmpRefreshKey] = useState(0);
     const [empIsSearchExpanded, setEmpIsSearchExpanded] = useState(empSearchTerm !== '');
@@ -125,12 +109,9 @@ function ContractsIndex() {
     useEffect(() => {
         localStorage.setItem(EMP_CACHE_KEY, JSON.stringify({
             searchTerm: empSearchTerm,
-            dateFrom: empDateFrom,
-            dateTo: empDateTo,
-            showNoContract: empShowNoContract,
             rowsPerPage: empRowsPerPage,
         }));
-    }, [empSearchTerm, empDateFrom, empDateTo, empShowNoContract, empRowsPerPage]);
+    }, [empSearchTerm, empRowsPerPage]);
 
     // Debounce search terms
     useEffect(() => {
@@ -167,29 +148,44 @@ function ContractsIndex() {
         load();
     }, [page, rowsPerPage, debouncedSearchTerm, companySelected, refreshKey, contractDateFrom, contractDateTo]);
 
-    // Load employees (tab 1)
+    // Load pending employees and season totals independently of the signed-contract filters.
     useEffect(() => {
+        let cancelled = false;
         const load = async () => {
-            if (!companySelected?.idCompany) return;
+            if (!companySelected?.idCompany) {
+                setSeasonSummary(null);
+                setEmpLoading(false);
+                return;
+            }
             try {
                 setEmpLoading(true);
-                const response = await contractDataService.getEmployeePagination(
-                    empPage + 1, empRowsPerPage, empDebouncedSearch,
-                    companySelected.idCompany,
-                    empDateFrom || null,
-                    empDateTo || null,
-                    empShowNoContract
+                setEmpError(false);
+                const response = await contractDataService.getPendingEmployees(
+                    empPage + 1, empRowsPerPage, empDebouncedSearch, companySelected.idCompany
                 );
+                if (!response?.success || !response.data || !Array.isArray(response.data.data) ||
+                    !Number.isInteger(response.data.totalCount) || !Number.isInteger(response.data.pendingCount) ||
+                    !Number.isInteger(response.data.signedCount)) throw new Error('Invalid pending employees response');
+                if (cancelled) return;
+                setSeasonSummary(response.data);
                 setEmployees(response.data.data);
                 setEmpTotal(response.data.totalCount);
             } catch (error) {
-                console.error('Error loading employees:', error);
+                if (cancelled) return;
+                console.error('Error loading pending employees:', error);
+                setSeasonSummary(null);
+                setEmployees([]);
+                setEmpTotal(0);
+                setEmpError(true);
             } finally {
-                setEmpLoading(false);
+                if (!cancelled) setEmpLoading(false);
             }
         };
         load();
-    }, [empPage, empRowsPerPage, empDebouncedSearch, companySelected, empRefreshKey, empDateFrom, empDateTo, empShowNoContract]);
+        return () => { cancelled = true; };
+    }, [empPage, empRowsPerPage, empDebouncedSearch, companySelected?.idCompany, empRefreshKey]);
+
+    useEffect(() => { setEmpPage(0); }, [companySelected?.idCompany]);
 
     const handlePageChange = (event, newPage) => setPage(newPage);
     const handleRowsPerPageChange = (event) => { setRowsPerPage(parseInt(event.target.value, 10)); setPage(0); };
@@ -263,9 +259,11 @@ function ContractsIndex() {
             if (dataResult.success) {
                 ShowMessage(t('recordDeleted'), 'success');
                 setTimeout(() => {
-                    setContracts(prev => prev.filter(item => item.idContract !== idToDelete));
                     setDeletingId(null);
                     setPage(0);
+                    setRefreshKey(prev => prev + 1);
+                    setEmpPage(0);
+                    setEmpRefreshKey(prev => prev + 1);
                 }, ANIMATION_DURATION);
             } else {
                 ShowMessage(dataResult.message || t('errorDeletingRecord'), 'error');
@@ -288,6 +286,7 @@ function ContractsIndex() {
         ShowMessage(t('contractWizardCompleted') || 'Datos recopilados correctamente', 'success');
         setPage(0);
         setRefreshKey(prev => prev + 1);
+        setEmpPage(0);
         setEmpRefreshKey(prev => prev + 1);
     };
 
@@ -395,9 +394,32 @@ function ContractsIndex() {
                 </Button>
             </Paper>
 
+            {empError ? <Alert severity="error" sx={{ mb: 2 }}>{t('pendingEmployeesLoadError')}</Alert> :
+                !empLoading && companySelected?.idCompany && !seasonSummary?.season ? <Alert severity="info" sx={{ mb: 2 }}>{t('noOpenContractSeason')}</Alert> :
+                seasonSummary?.season && !empLoading ? (
+                    <Grid container spacing={2} sx={{ mb: 2 }}>
+                        {[
+                            { title: t('openContractSeason'), value: seasonSummary.season.name, icon: <EventNoteIcon color="primary" />, hidden: true },
+                            { title: t('totalEmployees'), value: seasonSummary.pendingCount + seasonSummary.signedCount, icon: <PeopleIcon color="primary" /> },
+                            { title: t('pendingSignatures'), value: seasonSummary.pendingCount, icon: <HourglassEmptyIcon color="warning" /> },
+                            { title: t('signedEmployees'), value: seasonSummary.signedCount, icon: <TaskAltIcon color="success" /> },
+                        ].filter(card => !card.hidden).map(card => (
+                            <Grid key={card.title} size={{ xs: 12, sm: 4 }}>
+                                <Paper elevation={0} sx={{ p: 2.5, borderRadius: 2, border: '1px solid', borderColor: 'divider', display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: '100%', gap: 1 }}>
+                                    <Box sx={{ minWidth: 0 }}>
+                                        <Typography variant="subtitle2" color="text.secondary">{card.title}</Typography>
+                                        <Typography variant="h5" sx={{ fontWeight: 'bold', mt: 0.5, overflowWrap: 'anywhere' }}>{card.value}</Typography>
+                                    </Box>
+                                    <Avatar sx={{ bgcolor: 'action.hover', width: 64, height: 64, flexShrink: 0, '& .MuiSvgIcon-root': { fontSize: 36 } }}>{card.icon}</Avatar>
+                                </Paper>
+                            </Grid>
+                        ))}
+                    </Grid>
+                ) : null}
+
             <Paper elevation={0} sx={{ borderRadius: 2, border: '1px solid', borderColor: 'divider', mb: 2 }}>
                 <Tabs value={activeTab} onChange={(_, v) => setActiveTab(v)} sx={{ borderBottom: '1px solid', borderColor: 'divider', px: 2 }}>
-                    <Tab icon={<PeopleIcon fontSize="small" />} iconPosition="start" label={t('employees')} />
+                    <Tab icon={<PeopleIcon fontSize="small" />} iconPosition="start" label={t('pendingContracts')} />
                     <Tab icon={<EditDocumentIcon fontSize="small" />} iconPosition="start" label={t('sigened_contracts') } />
                 </Tabs>
 
@@ -439,55 +461,20 @@ function ContractsIndex() {
                                     />
                                 </Box>
                             </ClickAwayListener>
-                            <TextField
-                                size="small"
-                                type="date"
-                                label={t('dateFrom') || 'Fecha desde'}
-                                InputLabelProps={{ shrink: true }}
-                                value={empDateFrom}
-                                onChange={e => { setEmpDateFrom(e.target.value); setEmpPage(0); }}
-                                sx={{ minWidth: 160 }}
-                            />
-                            <TextField
-                                size="small"
-                                type="date"
-                                label={t('dateTo') || 'Fecha hasta'}
-                                InputLabelProps={{ shrink: true }}
-                                value={empDateTo}
-                                onChange={e => { setEmpDateTo(e.target.value); setEmpPage(0); }}
-                                sx={{ minWidth: 160 }}
-                            />
-                            <FormControlLabel
-                                control={
-                                    <Checkbox
-                                        checked={empShowNoContract}
-                                        onChange={e => { setEmpShowNoContract(e.target.checked); setEmpPage(0); }}
-                                        size="small"
-                                    />
-                                }
-                                label={
-                                    <Typography variant="body2">
-                                        {(empDateFrom || empDateTo)
-                                            ? (t('showNoContractInRange') || 'Sin contrato en el rango')
-                                            : (t('showNoContract') || 'Sin contrato firmado')}
-                                    </Typography>
-                                }
-                            />
                         </Stack>
 
                         {empLoading && <LinearProgress sx={{ mb: 2, borderRadius: 1 }} />}
 
-                        <EmployeeContractsTableList
+                        {(empLoading || (!empError && seasonSummary?.season)) && <PendingEmployeesList
                             employees={employees}
                             loading={empLoading}
                             t={t}
                             rowsPerPage={empRowsPerPage}
                             isSearch={empSearchTerm !== ''}
-                            onOpenPdf={handleOpenPdf}
                             onNewContract={handleOpenWizardForEmployee}
-                        />
+                        />}
 
-                        <TablePagination
+                        {!empError && seasonSummary?.season && <TablePagination
                             rowsPerPageOptions={[10, 50, 100, 500, 1000]}
                             component="div"
                             count={empTotal}
@@ -499,7 +486,7 @@ function ContractsIndex() {
                             labelDisplayedRows={({ from, to, count }) =>
                                 `${from}-${to} ${t('of')} ${count !== -1 ? count : `${t('moreThan')} ${to}`}`
                             }
-                        />
+                        />}
                     </Box>
                 )}
 

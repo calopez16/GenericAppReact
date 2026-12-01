@@ -289,6 +289,9 @@ namespace GenericApp.Data.Migrations
                     b.Property<int>("IdEmployee")
                         .HasColumnType("int");
 
+                    b.Property<int?>("IdSeason")
+                        .HasColumnType("int");
+
                     b.Property<bool?>("IsActive")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("bit")
@@ -311,6 +314,8 @@ namespace GenericApp.Data.Migrations
                     b.HasIndex("IdCompany");
 
                     b.HasIndex("IdEmployee");
+
+                    b.HasIndex("IdSeason");
 
                     b.ToTable("Contracts");
                 });
@@ -2130,7 +2135,7 @@ namespace GenericApp.Data.Migrations
                             LockoutEnabled = false,
                             NormalizedEmail = "ADMIN",
                             NormalizedUserName = "ADMIN",
-                            PasswordHash = "AQAAAAIAAYagAAAAEDybxROSGLObsuuHQIdujPbOy/FmYRbO14yg4aDny2H+i5UudzrXuKEEPvus6fp1CA==",
+                            PasswordHash = "AQAAAAIAAYagAAAAEI9y7QrDoeyJV+QBSH4Dlk5yZhhfNpYprXdBcyZRfL6mMnZFk9mQj/YuW93JQCuI0w==",
                             PhoneNumberConfirmed = false,
                             SecurityStamp = "00000000-0000-0000-0000-000000000000",
                             TwoFactorEnabled = false,
@@ -2260,9 +2265,16 @@ namespace GenericApp.Data.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
+                    b.HasOne("GenericApp.Data.Models.Season", "IdSeasonNavigation")
+                        .WithMany()
+                        .HasForeignKey("IdSeason")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.Navigation("IdCompanyNavigation");
 
                     b.Navigation("IdEmployeeNavigation");
+
+                    b.Navigation("IdSeasonNavigation");
                 });
 
             modelBuilder.Entity("GenericApp.Data.Models.ContractSign", b =>

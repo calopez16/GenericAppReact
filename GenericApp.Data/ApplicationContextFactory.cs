@@ -14,7 +14,7 @@ namespace GenericApp.Data
         {
             var optionsBuilder = new DbContextOptionsBuilder<ApplicationDBContext>();
 
-            optionsBuilder.UseSqlServer("Server=localhost;Database=Contratos;User=sa;Pwd=saadmin;");
+            optionsBuilder.UseSqlServer("Server=localhost;Database=Contratos;User=sa;Pwd=saadmin;TrustServerCertificate=True;");
 
             return new ApplicationDBContext(optionsBuilder.Options);
         }

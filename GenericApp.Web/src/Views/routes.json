@@ -94,7 +94,7 @@
         "i18nKey": "seasons",
         "i18nKeyDescription": "seasons_description",
         "icon": "DateRangeIcon",
-        "enabled": false
+        "enabled": true
       },
       {
         "id": "drivers",

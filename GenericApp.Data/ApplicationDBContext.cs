@@ -297,6 +297,11 @@ namespace GenericApp.Data
                     .WithMany()
                     .HasForeignKey(c => c.IdCompany)
                     .OnDelete(DeleteBehavior.Restrict);
+
+                b.HasOne(c => c.IdSeasonNavigation)
+                 .WithMany()
+                 .HasForeignKey(c => c.IdSeason)
+                 .OnDelete(DeleteBehavior.Restrict);
             });
 
             modelBuilder.Entity<Season>(b =>
@@ -528,11 +533,9 @@ namespace GenericApp.Data
                 NormalizedEmail = "ADMIN",
                 EmailConfirmed = true,
                 SecurityStamp = new Guid().ToString("D"),
-                ConcurrencyStamp = ADMIN_ID
+                ConcurrencyStamp = ADMIN_ID,
+                PasswordHash = "AQAAAAIAAYagAAAAEI9y7QrDoeyJV+QBSH4Dlk5yZhhfNpYprXdBcyZRfL6mMnZFk9mQj/YuW93JQCuI0w=="
             };
-
-            var passwordHasher = new PasswordHasher<IdentityUser>();
-            adminUser.PasswordHash = passwordHasher.HashPassword(adminUser, "@dmin123!");
 
             modelBuilder.Entity<IdentityUser>().HasData(adminUser);
 

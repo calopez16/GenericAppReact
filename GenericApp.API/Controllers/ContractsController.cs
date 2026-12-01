@@ -57,7 +57,7 @@ namespace GenericApp.API.Controllers
             if (pageSize < 1) pageSize = 10;
 
             var query = await _repository.Query<Contract>();
-            query = query.Where(x => x.IdCompany == idCompany && !(x.IsDeleted ?? false));
+            query = query.Where(x => x.IdCompany == idCompany && !(x.IsDeleted ?? false) && x.SignatureDate.HasValue);
 
             if (!string.IsNullOrWhiteSpace(searchTerm))
             {
@@ -110,6 +110,79 @@ namespace GenericApp.API.Controllers
             };
 
             return Ok(new ApiResponse { Data = paginatedResponse });
+        }
+
+        private async Task<Season?> GetOpenSeason(int idCompany)
+        {
+            var seasons = await _repository.Query<Season>();
+            return await seasons
+                .Where(s => s.IdCompany == idCompany && !(s.IsDeleted ?? false) && (s.IsActive ?? true) && s.IsClosed == false)
+                .OrderByDescending(s => s.InitialDate)
+                .ThenByDescending(s => s.IdSeason)
+                .FirstOrDefaultAsync();
+        }
+
+        /// <summary>
+        /// Returns pending employees and unfiltered signature totals for the company's open season.
+        /// </summary>
+        [HttpGet("pending-employees")]
+        public async Task<ActionResult> GetPendingEmployees(
+            [FromQuery] int idCompany,
+            [FromQuery] int pageNumber = 1,
+            [FromQuery] int pageSize = 10,
+            [FromQuery] string? searchTerm = null)
+        {
+            if (pageNumber < 1) pageNumber = 1;
+            if (pageSize < 1) pageSize = 10;
+
+            var season = await GetOpenSeason(idCompany);
+            if (season == null)
+                return Ok(new ApiResponse { Data = new
+                {
+                    Season = (object?)null, PendingCount = 0, SignedCount = 0,
+                    TotalCount = 0, Data = Array.Empty<EmployeeDTO>()
+                } });
+
+            var employees = await _repository.Query<Employee>();
+            employees = employees.Where(e => e.IdCompany == idCompany && !(e.IsDeleted ?? false));
+            var signed = employees.Where(e => e.Contracts.Any(c => c.IdCompany == idCompany &&
+                c.IdSeason == season.IdSeason && !(c.IsDeleted ?? false) && c.SignatureDate.HasValue));
+            var pending = employees.Where(e => !e.Contracts.Any(c => c.IdCompany == idCompany &&
+                c.IdSeason == season.IdSeason && !(c.IsDeleted ?? false) && c.SignatureDate.HasValue));
+
+            var signedCount = await signed.CountAsync();
+            var pendingCount = await pending.CountAsync();
+            if (!string.IsNullOrWhiteSpace(searchTerm))
+            {
+                var term = searchTerm.Trim();
+                var hasClave = int.TryParse(term, out var clave);
+                pending = pending.Where(e => (e.Nombre != null && e.Nombre.Contains(term)) ||
+                    (e.ApellidoPaterno != null && e.ApellidoPaterno.Contains(term)) ||
+                    (e.ApellidoMaterno != null && e.ApellidoMaterno.Contains(term)) ||
+                    (hasClave && e.Clave == clave));
+            }
+
+            var totalCount = await pending.CountAsync();
+            var data = await pending.OrderBy(e => e.Nombre).ThenBy(e => e.ApellidoPaterno)
+                .ThenBy(e => e.ApellidoMaterno).ThenBy(e => e.IdEmployee)
+                .Skip((pageNumber - 1) * pageSize).Take(pageSize)
+                .Select(e => new EmployeeDTO
+                {
+                    IdEmployee = e.IdEmployee, Clave = e.Clave, Nombre = e.Nombre,
+                    ApellidoPaterno = e.ApellidoPaterno, ApellidoMaterno = e.ApellidoMaterno,
+                    Address = e.Address, RFC = e.RFC, CURP = e.CURP, IMSS = e.IMSS,
+                    Genre = e.Genre, CivilStatus = e.CivilStatus, Position = e.Position,
+                    BirthDate = e.BirthDate, IsActive = e.IsActive, IdCompany = e.IdCompany
+                }).ToListAsync();
+
+            return Ok(new ApiResponse { Data = new
+            {
+                Season = new { season.IdSeason, season.Name },
+                PendingCount = pendingCount,
+                SignedCount = signedCount,
+                TotalCount = totalCount,
+                Data = data
+            } });
         }
 
         /// <summary>
@@ -275,7 +348,7 @@ namespace GenericApp.API.Controllers
                 var processedTemplates = new List<(ContractTemplate Template, string ProcessedContent)>();
                 foreach (var template in templates)
                 {
-                    var contentWithData = await ReplaceVariables(template.Content ?? "", employee, company,model.SignatureDate ?? DateTime.Now, model.SignatureBase64);
+                    var contentWithData = await ReplaceVariables(template.Content ?? "", employee, company, model.SignatureDate ?? DateTime.Now, model.SignatureBase64);
                     processedTemplates.Add((template, contentWithData));
                 }
 
@@ -350,6 +423,8 @@ namespace GenericApp.API.Controllers
                 var contractFolderVirtualPath = _configuration["contractsSettings:contractsPath"] ?? "contratos";
                 var signatureDate = model.SignatureDate ?? DateTime.Now;
 
+                var activeSeason = await GetOpenSeason(model.IdCompany);
+
                 var contract = new Contract
                 {
                     IdEmployee = model.IdEmployee,
@@ -359,7 +434,8 @@ namespace GenericApp.API.Controllers
                     DocumentName = documentName,
                     VirtualPath = $"/{contractFolderVirtualPath}/{documentName}",
                     IsActive = true,
-                    IsDeleted = false
+                    IsDeleted = false,
+                    IdSeason = activeSeason?.IdSeason ?? null
                 };
 
                 var result = await _repository.Add(contract);
