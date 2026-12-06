@@ -12,6 +12,8 @@ import {
 } from '@mui/material';
 import EditIcon from '@mui/icons-material/Edit';
 import DeleteIcon from '@mui/icons-material/Delete';
+import LockOpenIcon from '@mui/icons-material/LockOpen';
+import LockIcon from '@mui/icons-material/Lock';
 import EventNoteIcon from '@mui/icons-material/EventNote';
 import EmptyData from '@layout/EmptyData';
 
@@ -21,8 +23,9 @@ const SeasonCardList = ({
     t,
     handleOpenEditSeason,
     handleToggleSeasonStatus,
+    handleToggleOpenStatus,
     handleOpenDeleteConfirmation,
-    setSelectedSeason,
+    changingSeasonId,
     deletingId,
     isSearch = false,
     rowsPerPage = 5
@@ -56,6 +59,18 @@ const SeasonCardList = ({
                         </Typography>
                     </Box>
                     <Box sx={{ display: 'flex', gap: 1 }}>
+                        <Tooltip title={t(season.isClosed ? 'season_open' : 'season_close')}>
+                            <span>
+                                <IconButton
+                                    aria-label={t(season.isClosed ? 'season_open' : 'season_close')}
+                                    onClick={() => handleToggleOpenStatus(season)}
+                                    disabled={isDeleting || changingSeasonId !== null}
+                                    sx={{ color: 'white', bgcolor: season.isClosed ? 'success.main' : 'warning.main', '&:hover': { bgcolor: season.isClosed ? 'success.dark' : 'warning.dark' }, p: 1 }}
+                                >
+                                    {season.isClosed ? <LockOpenIcon fontSize="small" /> : <LockIcon fontSize="small" />}
+                                </IconButton>
+                            </span>
+                        </Tooltip>
                         <Tooltip title={t('edit')}>
                             <IconButton
                                 onClick={() => handleOpenEditSeason(season)}
@@ -133,6 +148,7 @@ const SeasonCardList = ({
                                 <Skeleton width="60%" />
                             </Box>
                             <Box sx={{ display: 'flex', gap: 1 }}>
+                                <Skeleton variant="circular" width={34} height={34} />
                                 <Skeleton variant="circular" width={34} height={34} />
                                 <Skeleton variant="circular" width={34} height={34} />
                             </Box>

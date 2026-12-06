@@ -51,13 +51,16 @@ namespace GenericApp.API.Controllers
             [FromQuery] int pageSize = 10,
             [FromQuery] string? searchTerm = null,
             [FromQuery] DateTime? dateFrom = null,
-            [FromQuery] DateTime? dateTo = null)
+            [FromQuery] DateTime? dateTo = null,
+            [FromQuery] int? idSeason = null)
         {
             if (pageNumber < 1) pageNumber = 1;
             if (pageSize < 1) pageSize = 10;
 
             var query = await _repository.Query<Contract>();
             query = query.Where(x => x.IdCompany == idCompany && !(x.IsDeleted ?? false) && x.SignatureDate.HasValue);
+            if (idSeason.HasValue)
+                query = query.Where(x => x.IdSeason == idSeason.Value);
 
             if (!string.IsNullOrWhiteSpace(searchTerm))
             {
@@ -112,6 +115,23 @@ namespace GenericApp.API.Controllers
             return Ok(new ApiResponse { Data = paginatedResponse });
         }
 
+        /// <summary>
+        /// Returns active seasons for the company, including closed seasons, for signed contract filtering.
+        /// </summary>
+        [HttpGet("seasons")]
+        public async Task<ActionResult> GetContractSeasons([FromQuery] int idCompany)
+        {
+            var seasons = await _repository.Query<Season>();
+            var data = await seasons
+                .Where(s => s.IdCompany == idCompany && !(s.IsDeleted ?? false) && (s.IsActive ?? true))
+                .OrderByDescending(s => s.InitialDate)
+                .ThenByDescending(s => s.IdSeason)
+                .Select(s => new { s.IdSeason, s.Name, s.IsClosed })
+                .ToListAsync();
+
+            return Ok(new ApiResponse { Data = data });
+        }
+
         private async Task<Season?> GetOpenSeason(int idCompany)
         {
             var seasons = await _repository.Query<Season>();
@@ -123,19 +143,32 @@ namespace GenericApp.API.Controllers
         }
 
         /// <summary>
-        /// Returns pending employees and unfiltered signature totals for the company's open season.
+        /// Returns pending employees and unfiltered signature totals for the selected active season.
         /// </summary>
         [HttpGet("pending-employees")]
         public async Task<ActionResult> GetPendingEmployees(
             [FromQuery] int idCompany,
             [FromQuery] int pageNumber = 1,
             [FromQuery] int pageSize = 10,
-            [FromQuery] string? searchTerm = null)
+            [FromQuery] string? searchTerm = null,
+            [FromQuery] int? idSeason = null)
         {
             if (pageNumber < 1) pageNumber = 1;
             if (pageSize < 1) pageSize = 10;
 
-            var season = await GetOpenSeason(idCompany);
+            Season? season;
+            if (idSeason.HasValue)
+            {
+                var seasons = await _repository.Query<Season>();
+                season = await seasons.FirstOrDefaultAsync(s => s.IdSeason == idSeason.Value &&
+                    s.IdCompany == idCompany && !(s.IsDeleted ?? false) && (s.IsActive ?? true));
+                if (season == null)
+                    return NotFound(new ApiResponse { Message = "Season not found or inactive" });
+            }
+            else
+            {
+                season = await GetOpenSeason(idCompany);
+            }
             if (season == null)
                 return Ok(new ApiResponse { Data = new
                 {
@@ -307,6 +340,10 @@ namespace GenericApp.API.Controllers
                 if (model.TemplateIds == null || model.TemplateIds.Count == 0)
                     return BadRequest(new ApiResponse { Message = "At least one template is required" });
 
+                var openSeason = await GetOpenSeason(model.IdCompany);
+                if (openSeason == null || (model.IdSeason.HasValue && model.IdSeason != openSeason.IdSeason))
+                    return Conflict(new ApiResponse { Conflict = "contractSeasonChanged" });
+
                 var employeeQuery = await _repository.Query<Employee>();
                 var employee = await Task.FromResult(employeeQuery
                     .Where(x => x.IdEmployee == model.IdEmployee && !(x.IsDeleted ?? false))
@@ -418,34 +455,17 @@ namespace GenericApp.API.Controllers
                     });
                 });
 
-                pdfDocument.GeneratePdf(filePath);
-
+                var pdfBytes = pdfDocument.GeneratePdf();
                 var contractFolderVirtualPath = _configuration["contractsSettings:contractsPath"] ?? "contratos";
                 var signatureDate = model.SignatureDate ?? DateTime.Now;
 
-                var activeSeason = await GetOpenSeason(model.IdCompany);
-
-                var contract = new Contract
+                return await _repository.ExecuteSerializableAsync<ActionResult>(async () =>
                 {
-                    IdEmployee = model.IdEmployee,
-                    IdCompany = model.IdCompany,
-                    CreateDate = DateTime.Now,
-                    SignatureDate = signatureDate,
-                    DocumentName = documentName,
-                    VirtualPath = $"/{contractFolderVirtualPath}/{documentName}",
-                    IsActive = true,
-                    IsDeleted = false,
-                    IdSeason = activeSeason?.IdSeason ?? null
-                };
+                    var activeSeason = await GetOpenSeason(model.IdCompany);
+                    if (activeSeason == null || activeSeason.IdSeason != openSeason.IdSeason)
+                        return Conflict(new ApiResponse { Conflict = "contractSeasonChanged" });
 
-                var result = await _repository.Add(contract);
-
-                if (!result)
-                    return BadRequest(new ApiResponse { Message = "Failed to save contract" });
-
-                return Ok(new ApiResponse
-                {
-                    Data = new ContractDTO
+                    var contract = new Contract
                     {
                         IdEmployee = model.IdEmployee,
                         IdCompany = model.IdCompany,
@@ -454,8 +474,28 @@ namespace GenericApp.API.Controllers
                         DocumentName = documentName,
                         VirtualPath = $"/{contractFolderVirtualPath}/{documentName}",
                         IsActive = true,
-                        IsDeleted = false
-                    }
+                        IsDeleted = false,
+                        IdSeason = activeSeason.IdSeason
+                    };
+
+                    await System.IO.File.WriteAllBytesAsync(filePath, pdfBytes);
+                    _repository.AddPending(contract);
+                    await _repository.SaveChangesAsync();
+
+                    return Ok(new ApiResponse
+                    {
+                        Data = new ContractDTO
+                        {
+                            IdEmployee = model.IdEmployee,
+                            IdCompany = model.IdCompany,
+                            CreateDate = contract.CreateDate,
+                            SignatureDate = signatureDate,
+                            DocumentName = documentName,
+                            VirtualPath = contract.VirtualPath,
+                            IsActive = true,
+                            IsDeleted = false
+                        }
+                    });
                 });
             }
             catch (Exception ex)
@@ -754,7 +794,12 @@ namespace GenericApp.API.Controllers
                         edad--;
                     return edad.ToString();
                 case nameof(ContractTemplateVariablesEnum.sexo):
-                    return employee.Genre ?? "";
+                    return employee.Genre?.Trim().ToUpperInvariant() switch
+                    {
+                        "M" or "MASCULINO" => "MASCULINO",
+                        "F" or "FEMENINO" => "FEMENINO",
+                        _ => employee.Genre ?? ""
+                    };
                 case nameof(ContractTemplateVariablesEnum.estadoCivil):
                     return employee.CivilStatus ?? "";
                 case nameof(ContractTemplateVariablesEnum.curp):

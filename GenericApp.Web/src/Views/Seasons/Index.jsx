@@ -42,12 +42,15 @@ function Index() {
     const searchInputRef = useRef(null);
 
     const [loading, setLoading] = useState(true);
+    const [refreshVersion, setRefreshVersion] = useState(0);
     const [isModalOpen, setIsModalOpen] = useState(false);
     const [selectedSeason, setSelectedSeason] = useState(null);
     const [isEditing, setIsEditing] = useState(false);
 
     const [isConfirmDeleteModalOpen, setIsConfirmDeleteModalOpen] = useState(false);
     const [seasonToDelete, setSeasonToDelete] = useState(null);
+    const [pendingOpen, setPendingOpen] = useState(null);
+    const [changingSeasonId, setChangingSeasonId] = useState(null);
 
     const [deletingId, setDeletingId] = useState(null);
     const ANIMATION_DURATION = 500;
@@ -79,8 +82,9 @@ function Index() {
         };
 
         loadSeasons();
-    }, [page, rowsPerPage, debouncedSearchTerm]);
+    }, [page, rowsPerPage, debouncedSearchTerm, refreshVersion]);
 
+    const refreshSeasons = () => setRefreshVersion(version => version + 1);
 
     const handlePageChange = (event, newPage) => {
         setPage(newPage);
@@ -140,6 +144,33 @@ function Index() {
         } catch (error) {
             ShowMessage(t('error'), 'error');
             console.error("Error toggling season status:", error);
+        }
+    };
+
+    const handleToggleOpenStatus = async (season, fromForm = false, seasonsToClose = []) => {
+        try {
+            setChangingSeasonId(season.idSeason);
+            const response = season.isClosed
+                ? await seasonDataService.open(season.idSeason, seasonsToClose)
+                : await seasonDataService.close(season.idSeason);
+
+            if (response.responseCode === 409 && response.conflict === 'openSeasons') {
+                setPendingOpen({ season, fromForm, seasonsToClose: response.data });
+                return;
+            }
+            if (!response.success) {
+                ShowMessage(t('season_errorUpdate'), 'error');
+                return;
+            }
+
+            refreshSeasons();
+            if (fromForm) setIsModalOpen(false);
+            ShowMessage(t(season.isClosed ? 'season_openSuccesfully' : 'season_closeSuccesfully'), 'success');
+        } catch (error) {
+            ShowMessage(t('season_errorUpdate'), 'error');
+            console.error('Error toggling season open status:', error);
+        } finally {
+            setChangingSeasonId(null);
         }
     };
 
@@ -210,8 +241,9 @@ function Index() {
         t,
         handleOpenEditSeason,
         handleToggleSeasonStatus,
+        handleToggleOpenStatus,
         handleOpenDeleteConfirmation,
-        setSelectedSeason,
+        changingSeasonId,
         deletingId,
         isSearch: searchTerm !== '',
         rowsPerPage
@@ -344,9 +376,26 @@ function Index() {
                     handleClose={handleCloseModal}
                     data={selectedSeason}
                     isEditing={isEditing}
-                    setData={setSeasons}
+                    onSaved={refreshSeasons}
+                    onToggleOpenStatus={season => handleToggleOpenStatus(season, true)}
+                    isClosingOrOpening={changingSeasonId !== null}
                 />
             </LocalizationProvider>
+
+            <ConfirmationModal
+                open={pendingOpen !== null}
+                onClose={() => setPendingOpen(null)}
+                onConfirm={() => {
+                    const pending = pendingOpen;
+                    setPendingOpen(null);
+                    handleToggleOpenStatus(pending.season, pending.fromForm, pending.seasonsToClose);
+                }}
+                title={t('season_confirmReplaceTitle')}
+                message={t('season_confirmOpenMessage', { seasonName: pendingOpen?.season.name || '' })}
+                confirmText={t('confirm')}
+                cancelText={t('cancel')}
+                type="warning"
+            />
 
             <ConfirmationModal
                 open={isConfirmDeleteModalOpen}

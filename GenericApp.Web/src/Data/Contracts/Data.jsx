@@ -12,12 +12,17 @@ export const DataAPIContractsService = () => {
 
     return {
         ...genericService,
-        getDataPagination: (pageNumber = 1, pageSize = 10, searchTerm = "", idCompany = null, dateFrom = null, dateTo = null) => {
-            let url = `${moduleSource}/pagination?pageNumber=${pageNumber}&pageSize=${pageSize}&searchTerm=${searchTerm}`;
-            if (idCompany) url += `&idCompany=${idCompany}`;
-            if (dateFrom) url += `&dateFrom=${dateFrom}`;
-            if (dateTo) url += `&dateTo=${dateTo}`;
-            return GET(url);
+        getDataPagination: (pageNumber = 1, pageSize = 10, searchTerm = "", idCompany = null, dateFrom = null, dateTo = null, idSeason = null) => {
+            const params = new URLSearchParams({ pageNumber, pageSize, searchTerm });
+            if (idCompany) params.set('idCompany', idCompany);
+            if (dateFrom) params.set('dateFrom', dateFrom);
+            if (dateTo) params.set('dateTo', dateTo);
+            if (idSeason) params.set('idSeason', idSeason);
+            return GET(`${moduleSource}/pagination?${params}`);
+        },
+        getContractSeasons: (idCompany) => {
+            const params = new URLSearchParams({ idCompany });
+            return GET(`${moduleSource}/seasons?${params}`);
         },
         getEmployeePagination: (pageNumber = 1, pageSize = 10, searchTerm = "", idCompany = null, dateFrom = null, dateTo = null, showNoContract = false) => {
             let url = `${moduleSource}/employee-pagination?pageNumber=${pageNumber}&pageSize=${pageSize}&searchTerm=${searchTerm}`;
@@ -27,8 +32,8 @@ export const DataAPIContractsService = () => {
             if (showNoContract) url += `&showNoContract=true`;
             return GET(url);
         },
-        getPendingEmployees: (pageNumber, pageSize, searchTerm, idCompany) => {
-            const params = new URLSearchParams({ pageNumber, pageSize, searchTerm, idCompany });
+        getPendingEmployees: (pageNumber, pageSize, searchTerm, idCompany, idSeason) => {
+            const params = new URLSearchParams({ pageNumber, pageSize, searchTerm, idCompany, idSeason });
             return GET(`${moduleSource}/pending-employees?${params}`);
         },
         getPdfById: (id) => GET(`${moduleSource}/pdf/${id}`, { responseType: 'blob' }),

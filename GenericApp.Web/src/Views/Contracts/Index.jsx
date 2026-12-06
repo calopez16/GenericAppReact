@@ -1,17 +1,18 @@
-﻿import React, { useState, useEffect, useRef, useContext } from 'react';
+﻿import React, { useState, useEffect, useMemo, useContext } from 'react';
 import {
     Box,
     Typography,
     TextField,
+    MenuItem,
     Button,
     TablePagination,
     useMediaQuery,
     useTheme,
     LinearProgress,
+    Skeleton,
     Paper,
     Avatar,
     IconButton,
-    ClickAwayListener,
     Tooltip,
     Tabs,
     Tab,
@@ -39,12 +40,11 @@ import ContractWizardModal from '@views/Contracts/ContractWizardModal';
 import PendingEmployeesList from '@views/Contracts/PendingEmployeesList';
 
 const EMP_CACHE_KEY = 'contracts_emp_filters';
-const CONTRACT_CACHE_KEY = 'contracts_tab_filters';
 
 function ContractsIndex() {
     const { t } = useTranslation();
     const { companySelected } = useContext(AppContext);
-    const contractDataService = DataAPIContractsService();
+    const contractDataService = useMemo(() => DataAPIContractsService(), []);
 
     const [activeTab, setActiveTab] = useState(0);
 
@@ -63,8 +63,6 @@ function ContractsIndex() {
     const [empError, setEmpError] = useState(false);
     const [empLoading, setEmpLoading] = useState(true);
     const [empRefreshKey, setEmpRefreshKey] = useState(0);
-    const [empIsSearchExpanded, setEmpIsSearchExpanded] = useState(empSearchTerm !== '');
-    const empSearchInputRef = useRef(null);
     const [wizardEmployee, setWizardEmployee] = useState(null);
     const [wizardInitialStep, setWizardInitialStep] = useState(0);
 
@@ -75,15 +73,24 @@ function ContractsIndex() {
     const [totalContracts, setTotalContracts] = useState(0);
     const [searchTerm, setSearchTerm] = useState('');
     const [debouncedSearchTerm, setDebouncedSearchTerm] = useState(searchTerm);
-    const [isSearchExpanded, setIsSearchExpanded] = useState(false);
-    const [contractDateFrom, setContractDateFrom] = useState(() => {
-        try { return JSON.parse(localStorage.getItem(CONTRACT_CACHE_KEY))?.dateFrom ?? ''; } catch { return ''; }
-    });
-    const [contractDateTo, setContractDateTo] = useState(() => {
-        try { return JSON.parse(localStorage.getItem(CONTRACT_CACHE_KEY))?.dateTo ?? ''; } catch { return ''; }
-    });
-    const searchInputRef = useRef(null);
+    const [contractSeasons, setContractSeasons] = useState({ companyId: null, data: [], loaded: false, error: false });
+    const [seasonSelection, setSeasonSelection] = useState({ companyId: null, id: null });
+    const [seasonRefreshKey, setSeasonRefreshKey] = useState(0);
+    const seasonsReady = contractSeasons.companyId === companySelected?.idCompany && contractSeasons.loaded;
+    const openSeason = seasonsReady ? contractSeasons.data.find(season => season.isClosed === false) : null;
+    const defaultSeason = openSeason?.idSeason ?? (seasonsReady ? contractSeasons.data[0]?.idSeason : null) ?? '';
+    const chosenSeason = seasonSelection.companyId === companySelected?.idCompany ? seasonSelection.id : null;
+    const selectedSeason = chosenSeason !== null && contractSeasons.data.some(season => season.idSeason === chosenSeason)
+        ? chosenSeason : defaultSeason;
+    const seasonsLoading = Boolean(companySelected?.idCompany && !seasonsReady &&
+        !(contractSeasons.companyId === companySelected.idCompany && contractSeasons.error));
+    const summaryLoading = seasonsLoading || Boolean(selectedSeason && !empError &&
+        (empLoading || seasonSummary?.season?.idSeason !== selectedSeason));
+    const canCreateContract = Boolean(seasonsReady && !contractSeasons.error && openSeason && selectedSeason === openSeason.idSeason);
+    const [contractDateFrom, setContractDateFrom] = useState('');
+    const [contractDateTo, setContractDateTo] = useState('');
     const [loading, setLoading] = useState(true);
+    const [contractsError, setContractsError] = useState(false);
     const [isWizardOpen, setIsWizardOpen] = useState(false);
     const [isConfirmDeleteModalOpen, setIsConfirmDeleteModalOpen] = useState(false);
     const [contractToDelete, setContractToDelete] = useState(null);
@@ -96,14 +103,6 @@ function ContractsIndex() {
 
     const theme = useTheme();
     const isSmallScreen = useMediaQuery(theme.breakpoints.down('md'));
-
-    // Persist contracts tab filters
-    useEffect(() => {
-        localStorage.setItem(CONTRACT_CACHE_KEY, JSON.stringify({
-            dateFrom: contractDateFrom,
-            dateTo: contractDateTo,
-        }));
-    }, [contractDateFrom, contractDateTo]);
 
     // Persist employee filters
     useEffect(() => {
@@ -124,46 +123,104 @@ function ContractsIndex() {
         return () => clearTimeout(id);
     }, [empSearchTerm]);
 
+    // Load active seasons for the selected company, including closed seasons.
+    useEffect(() => {
+        const companyId = companySelected?.idCompany;
+        let cancelled = false;
+        if (!companyId) return;
+        setContractSeasons(previous => ({
+            companyId,
+            data: previous.companyId === companyId ? previous.data : [],
+            loaded: false,
+            error: false
+        }));
+        const load = async () => {
+            try {
+                const response = await contractDataService.getContractSeasons(companyId);
+                if (!response?.success || !Array.isArray(response.data) ||
+                    response.data.some(season => !Number.isInteger(season.idSeason) ||
+                        (season.isClosed !== true && season.isClosed !== false && season.isClosed !== null))) {
+                    throw new Error('Invalid contract seasons response');
+                }
+                if (!cancelled) setContractSeasons({ companyId, data: response.data, loaded: true, error: false });
+            } catch (error) {
+                if (cancelled) return;
+                console.error('Error loading contract seasons:', error);
+                setContractSeasons(previous => ({
+                    companyId,
+                    data: previous.companyId === companyId ? previous.data : [],
+                    loaded: previous.companyId === companyId && previous.loaded,
+                    error: true
+                }));
+            }
+        };
+        load();
+        return () => { cancelled = true; };
+    }, [companySelected?.idCompany, seasonRefreshKey, contractDataService]);
+
     // Load contracts (tab 2)
     useEffect(() => {
+        let cancelled = false;
         const load = async () => {
-            if (!companySelected?.idCompany) return;
+            if (!companySelected?.idCompany || !seasonsReady || !selectedSeason) {
+                setContracts([]);
+                setTotalContracts(0);
+                setSelectedContractIds([]);
+                setContractsError(false);
+                setLoading(Boolean(companySelected?.idCompany && !seasonsReady && !contractSeasons.error));
+                return;
+            }
             try {
                 setLoading(true);
+                setContractsError(false);
                 const response = await contractDataService.getDataPagination(
                     page + 1, rowsPerPage, debouncedSearchTerm,
                     companySelected.idCompany,
                     contractDateFrom || null,
-                    contractDateTo || null
+                    contractDateTo || null,
+                    selectedSeason
                 );
+                if (!response?.success || !Array.isArray(response.data?.data) || !Number.isInteger(response.data.totalCount)) {
+                    throw new Error('Invalid signed contracts response');
+                }
+                if (cancelled) return;
                 setContracts(response.data.data);
                 setTotalContracts(response.data.totalCount);
                 setSelectedContractIds([]);
             } catch (error) {
+                if (cancelled) return;
                 console.error('Error loading contracts:', error);
+                setContracts([]);
+                setTotalContracts(0);
+                setSelectedContractIds([]);
+                setContractsError(true);
             } finally {
-                setLoading(false);
+                if (!cancelled) setLoading(false);
             }
         };
         load();
-    }, [page, rowsPerPage, debouncedSearchTerm, companySelected, refreshKey, contractDateFrom, contractDateTo]);
+        return () => { cancelled = true; };
+    }, [page, rowsPerPage, debouncedSearchTerm, companySelected?.idCompany, refreshKey, contractDateFrom, contractDateTo, selectedSeason, seasonsReady, contractSeasons.error, contractDataService]);
 
-    // Load pending employees and season totals independently of the signed-contract filters.
+    // Load pending employees and totals for the selected season.
     useEffect(() => {
         let cancelled = false;
         const load = async () => {
-            if (!companySelected?.idCompany) {
+            if (!companySelected?.idCompany || !seasonsReady || !selectedSeason) {
                 setSeasonSummary(null);
-                setEmpLoading(false);
+                setEmployees([]);
+                setEmpTotal(0);
+                setEmpError(false);
+                setEmpLoading(Boolean(companySelected?.idCompany && !seasonsReady && !contractSeasons.error));
                 return;
             }
             try {
                 setEmpLoading(true);
                 setEmpError(false);
                 const response = await contractDataService.getPendingEmployees(
-                    empPage + 1, empRowsPerPage, empDebouncedSearch, companySelected.idCompany
+                    empPage + 1, empRowsPerPage, empDebouncedSearch, companySelected.idCompany, selectedSeason
                 );
-                if (!response?.success || !response.data || !Array.isArray(response.data.data) ||
+                if (!response?.success || !response.data || response.data.season?.idSeason !== selectedSeason || !Array.isArray(response.data.data) ||
                     !Number.isInteger(response.data.totalCount) || !Number.isInteger(response.data.pendingCount) ||
                     !Number.isInteger(response.data.signedCount)) throw new Error('Invalid pending employees response');
                 if (cancelled) return;
@@ -183,42 +240,21 @@ function ContractsIndex() {
         };
         load();
         return () => { cancelled = true; };
-    }, [empPage, empRowsPerPage, empDebouncedSearch, companySelected?.idCompany, empRefreshKey]);
+    }, [empPage, empRowsPerPage, empDebouncedSearch, companySelected?.idCompany, selectedSeason, seasonsReady, contractSeasons.error, empRefreshKey, contractDataService]);
 
-    useEffect(() => { setEmpPage(0); }, [companySelected?.idCompany]);
+    useEffect(() => {
+        setEmpPage(0);
+        setPage(0);
+        setSelectedContractIds([]);
+        setSeasonSelection({ companyId: companySelected?.idCompany, id: null });
+    }, [companySelected?.idCompany]);
 
     const handlePageChange = (event, newPage) => setPage(newPage);
     const handleRowsPerPageChange = (event) => { setRowsPerPage(parseInt(event.target.value, 10)); setPage(0); };
     const handleSearchChange = (event) => { setSearchTerm(event.target.value); setPage(0); };
 
-    const toggleSearch = () => {
-        if (!isSearchExpanded) {
-            setIsSearchExpanded(true);
-            setTimeout(() => searchInputRef.current?.focus(), 100);
-        } else if (searchTerm !== '') {
-            setSearchTerm('');
-        } else {
-            setIsSearchExpanded(false);
-        }
-    };
-
-    const handleCloseSearch = () => { if (searchTerm === '') setIsSearchExpanded(false); };
-
-    const toggleEmpSearch = () => {
-        if (!empIsSearchExpanded) {
-            setEmpIsSearchExpanded(true);
-            setTimeout(() => empSearchInputRef.current?.focus(), 100);
-        } else if (empSearchTerm !== '') {
-            setEmpSearchTerm('');
-            setEmpPage(0);
-        } else {
-            setEmpIsSearchExpanded(false);
-        }
-    };
-
-    const handleCloseEmpSearch = () => { if (empSearchTerm === '') setEmpIsSearchExpanded(false); };
-
     const handleOpenWizardForEmployee = (employee) => {
+        if (!canCreateContract) return;
         setWizardEmployee(employee);
         setWizardInitialStep(1);
         setIsWizardOpen(true);
@@ -279,7 +315,10 @@ function ContractsIndex() {
 
     const handleCloseDeleteConfirmation = () => { setIsConfirmDeleteModalOpen(false); setContractToDelete(null); };
 
-    const handleOpenWizard = () => { setWizardEmployee(null); setWizardInitialStep(0); setIsWizardOpen(true); };
+    const handleOpenWizard = () => {
+        if (!canCreateContract) return;
+        setWizardEmployee(null); setWizardInitialStep(0); setIsWizardOpen(true);
+    };
     const handleCloseWizard = () => { setIsWizardOpen(false); setWizardEmployee(null); setWizardInitialStep(0); };
 
     const handleWizardComplete = () => {
@@ -388,34 +427,85 @@ function ContractsIndex() {
                     disableElevation
                     endIcon={<AddIcon />}
                     onClick={handleOpenWizard}
+                    disabled={!canCreateContract}
                     sx={{ whiteSpace: 'nowrap' }}
                 >
                     {t('newContract')}
                 </Button>
             </Paper>
 
-            {empError ? <Alert severity="error" sx={{ mb: 2 }}>{t('pendingEmployeesLoadError')}</Alert> :
-                !empLoading && companySelected?.idCompany && !seasonSummary?.season ? <Alert severity="info" sx={{ mb: 2 }}>{t('noOpenContractSeason')}</Alert> :
-                seasonSummary?.season && !empLoading ? (
-                    <Grid container spacing={2} sx={{ mb: 2 }}>
-                        {[
-                            { title: t('openContractSeason'), value: seasonSummary.season.name, icon: <EventNoteIcon color="primary" />, hidden: true },
-                            { title: t('totalEmployees'), value: seasonSummary.pendingCount + seasonSummary.signedCount, icon: <PeopleIcon color="primary" /> },
-                            { title: t('pendingSignatures'), value: seasonSummary.pendingCount, icon: <HourglassEmptyIcon color="warning" /> },
-                            { title: t('signedEmployees'), value: seasonSummary.signedCount, icon: <TaskAltIcon color="success" /> },
-                        ].filter(card => !card.hidden).map(card => (
-                            <Grid key={card.title} size={{ xs: 12, sm: 4 }}>
-                                <Paper elevation={0} sx={{ p: 2.5, borderRadius: 2, border: '1px solid', borderColor: 'divider', display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: '100%', gap: 1 }}>
-                                    <Box sx={{ minWidth: 0 }}>
-                                        <Typography variant="subtitle2" color="text.secondary">{card.title}</Typography>
-                                        <Typography variant="h5" sx={{ fontWeight: 'bold', mt: 0.5, overflowWrap: 'anywhere' }}>{card.value}</Typography>
-                                    </Box>
-                                    <Avatar sx={{ bgcolor: 'action.hover', width: 64, height: 64, flexShrink: 0, '& .MuiSvgIcon-root': { fontSize: 36 } }}>{card.icon}</Avatar>
-                                </Paper>
-                            </Grid>
-                        ))}
+            {contractSeasons.companyId === companySelected?.idCompany && contractSeasons.error && (
+                <Alert severity="error" sx={{ mb: 2 }} action={
+                    <Button color="inherit" size="small" onClick={() => setSeasonRefreshKey(key => key + 1)}>{t('refresh')}</Button>
+                }>{t('contractSeasonsLoadError')}</Alert>
+            )}
+            {seasonsReady && !contractSeasons.error && !openSeason && <Alert severity="info" sx={{ mb: 2 }}>{t('noOpenContractSeason')}</Alert>}
+            {seasonsReady && !contractSeasons.error && openSeason && selectedSeason && !canCreateContract && <Alert severity="info" sx={{ mb: 2 }}>{t('closedContractSeason')}</Alert>}
+            {empError && <Alert severity="error" sx={{ mb: 2 }}>{t('pendingEmployeesLoadError')}</Alert>}
+            <Grid container spacing={2} sx={{ mb: 2 }}>
+                <Grid size={{ xs: 12, sm: 6, lg: 3 }}>
+                    <Paper elevation={0} aria-busy={seasonsLoading} sx={{ p: 2.5, borderRadius: 2, border: '1px solid', borderColor: 'divider', display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: '100%', gap: 1 }}>
+                        {seasonsLoading ? (
+                            <Box sx={{ flex: 1, minWidth: 0 }}>
+                                <Skeleton variant="text" width="50%" />
+                                <Skeleton variant="text" width="80%" height={32} />
+                            </Box>
+                        ) : seasonsReady && contractSeasons.data.length > 1 ? (
+                            <TextField
+                                select
+                                size="small"
+                                fullWidth
+                                label={t('season')}
+                                value={selectedSeason}
+                                disabled={contractSeasons.error}
+                                onChange={e => {
+                                    setSeasonSelection({ companyId: companySelected.idCompany, id: Number(e.target.value) });
+                                    setEmpPage(0);
+                                    setPage(0);
+                                    setSeasonSummary(null);
+                                    setEmpLoading(true);
+                                    setLoading(true);
+                                    setSelectedContractIds([]);
+                                }}
+                                sx={{ minWidth: 0 }}
+                            >
+                                {contractSeasons.data.map(season => (
+                                    <MenuItem key={season.idSeason} value={season.idSeason}>
+                                        {season.name}{season.isClosed ? ` (${t('closed')})` : ''}
+                                    </MenuItem>
+                                ))}
+                            </TextField>
+                        ) : (
+                            <Box sx={{ minWidth: 0 }}>
+                                <Typography variant="subtitle2" color="text.secondary">{t('season')}</Typography>
+                                <Typography variant="h6" sx={{ fontWeight: 'bold', overflowWrap: 'anywhere' }}>
+                                    {seasonsReady && selectedSeason ? contractSeasons.data[0]?.name : '-'}
+                                </Typography>
+                            </Box>
+                        )}
+                        <Avatar sx={{ bgcolor: 'action.hover', width: 64, height: 64, flexShrink: 0, '& .MuiSvgIcon-root': { fontSize: 36 } }}><EventNoteIcon color="primary" /></Avatar>
+                    </Paper>
+                </Grid>
+                {[
+                    { title: t('totalEmployees'), value: seasonSummary?.pendingCount + seasonSummary?.signedCount, icon: <PeopleIcon color="primary" /> },
+                    { title: t('pendingSignatures'), value: seasonSummary?.pendingCount, icon: <HourglassEmptyIcon color="warning" /> },
+                    { title: t('signedEmployees'), value: seasonSummary?.signedCount, icon: <TaskAltIcon color="success" /> },
+                ].map(card => (
+                    <Grid key={card.title} size={{ xs: 12, sm: 6, lg: 3 }}>
+                        <Paper elevation={0} aria-busy={summaryLoading} sx={{ p: 2.5, borderRadius: 2, border: '1px solid', borderColor: 'divider', display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: '100%', gap: 1 }}>
+                            <Box sx={{ minWidth: 0 }}>
+                                <Typography variant="subtitle2" color="text.secondary">{card.title}</Typography>
+                                {summaryLoading ? (
+                                    <Skeleton variant="text" width={64} height={36} sx={{ mt: 0.5 }} />
+                                ) : (
+                                    <Typography variant="h5" sx={{ fontWeight: 'bold', mt: 0.5, overflowWrap: 'anywhere' }}>{seasonSummary?.season?.idSeason === selectedSeason ? card.value : '-'}</Typography>
+                                )}
+                            </Box>
+                            <Avatar sx={{ bgcolor: 'action.hover', width: 64, height: 64, flexShrink: 0, '& .MuiSvgIcon-root': { fontSize: 36 } }}>{card.icon}</Avatar>
+                        </Paper>
                     </Grid>
-                ) : null}
+                ))}
+            </Grid>
 
             <Paper elevation={0} sx={{ borderRadius: 2, border: '1px solid', borderColor: 'divider', mb: 2 }}>
                 <Tabs value={activeTab} onChange={(_, v) => setActiveTab(v)} sx={{ borderBottom: '1px solid', borderColor: 'divider', px: 2 }}>
@@ -427,40 +517,37 @@ function ContractsIndex() {
                 {activeTab === 0 && (
                     <Box sx={{ p: 2 }}>
                         <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} alignItems={{ sm: 'center' }} sx={{ mb: 2 }} flexWrap="wrap">
-                            <ClickAwayListener onClickAway={handleCloseEmpSearch}>
-                                <Box sx={{
-                                    display: 'flex',
-                                    flexDirection: 'row-reverse',
-                                    alignItems: 'center',
-                                    bgcolor: empIsSearchExpanded ? 'action.hover' : 'transparent',
-                                    borderRadius: 10,
-                                    px: empIsSearchExpanded ? 1 : 0,
-                                    width: empIsSearchExpanded ? '260px' : '42px',
-                                    height: '42px',
-                                    transition: 'all 0.3s cubic-bezier(0.4, 0, 0.2, 1)',
-                                    border: '1px solid',
-                                    borderColor: empIsSearchExpanded ? 'primary.main' : 'transparent',
-                                    overflow: 'hidden'
-                                }}>
-                                    <Tooltip title={empIsSearchExpanded && empSearchTerm === '' ? t('closeSearch') : t('search')}>
-                                        <IconButton onClick={toggleEmpSearch} size="small" sx={{ color: empIsSearchExpanded ? 'primary.main' : 'text.secondary', flexShrink: 0, width: '42px', height: '42px' }}>
-                                            {empIsSearchExpanded && empSearchTerm !== '' ? <CloseIcon /> : <SearchIcon />}
+                            <Box sx={{
+                                display: 'flex',
+                                flexDirection: 'row-reverse',
+                                alignItems: 'center',
+                                bgcolor: 'action.hover',
+                                borderRadius: 10,
+                                px: 1,
+                                width: '260px',
+                                maxWidth: '100%',
+                                height: '42px',
+                                border: '1px solid',
+                                borderColor: 'primary.main',
+                                overflow: 'hidden'
+                            }}>
+                                {empSearchTerm !== '' ? (
+                                    <Tooltip title={t('sigweb_clear')}>
+                                        <IconButton aria-label={t('sigweb_clear')} onClick={() => { setEmpSearchTerm(''); setEmpPage(0); }} size="small" sx={{ color: 'primary.main', flexShrink: 0, width: '42px', height: '42px' }}>
+                                            <CloseIcon />
                                         </IconButton>
                                     </Tooltip>
-                                    <TextField
-                                        inputRef={empSearchInputRef}
-                                        placeholder={t('search')}
-                                        variant="standard"
-                                        fullWidth
-                                        value={empSearchTerm}
-                                        onChange={e => { setEmpSearchTerm(e.target.value); setEmpPage(0); }}
-                                        InputProps={{
-                                            disableUnderline: true,
-                                            sx: { ml: 1, fontSize: '0.9rem', visibility: empIsSearchExpanded ? 'visible' : 'hidden', opacity: empIsSearchExpanded ? 1 : 0, transition: 'opacity 0.2s ease-in-out' }
-                                        }}
-                                    />
-                                </Box>
-                            </ClickAwayListener>
+                                ) : <SearchIcon sx={{ color: 'primary.main', mx: '9px', flexShrink: 0 }} />}
+                                <TextField
+                                    placeholder={t('search')}
+                                    variant="standard"
+                                    fullWidth
+                                    value={empSearchTerm}
+                                    onChange={e => { setEmpSearchTerm(e.target.value); setEmpPage(0); }}
+                                    inputProps={{ 'aria-label': t('search') }}
+                                    InputProps={{ disableUnderline: true, sx: { ml: 1, fontSize: '0.9rem' } }}
+                                />
+                            </Box>
                         </Stack>
 
                         {empLoading && <LinearProgress sx={{ mb: 2, borderRadius: 1 }} />}
@@ -472,6 +559,7 @@ function ContractsIndex() {
                             rowsPerPage={empRowsPerPage}
                             isSearch={empSearchTerm !== ''}
                             onNewContract={handleOpenWizardForEmployee}
+                            canCreateContract={canCreateContract}
                         />}
 
                         {!empError && seasonSummary?.season && <TablePagination
@@ -493,49 +581,51 @@ function ContractsIndex() {
                 {/* TAB 2: CONTRACTS */}
                 {activeTab === 1 && (
                     <Box sx={{ p: 2 }}>
-                        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} alignItems={{ sm: 'center' }} justifyContent="space-between" sx={{ mb: 2 }}>
-                            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} alignItems={{ sm: 'center' }}>
-                            <ClickAwayListener onClickAway={handleCloseSearch}>
-                                <Box sx={{
-                                    display: 'flex',
-                                    flexDirection: 'row-reverse',
-                                    alignItems: 'center',
-                                    bgcolor: isSearchExpanded ? 'action.hover' : 'transparent',
-                                    borderRadius: 10,
-                                    px: isSearchExpanded ? 1 : 0,
-                                    width: isSearchExpanded ? '260px' : '42px',
-                                    height: '42px',
-                                    transition: 'all 0.3s cubic-bezier(0.4, 0, 0.2, 1)',
-                                    border: '1px solid',
-                                    borderColor: isSearchExpanded ? 'primary.main' : 'transparent',
-                                    overflow: 'hidden'
-                                }}>
-                                    <Tooltip title={isSearchExpanded && searchTerm === '' ? t('closeSearch') : t('search')}>
-                                        <IconButton onClick={toggleSearch} size="small" sx={{ color: isSearchExpanded ? 'primary.main' : 'text.secondary', flexShrink: 0, width: '42px', height: '42px' }}>
-                                            {isSearchExpanded && searchTerm !== '' ? <CloseIcon /> : <SearchIcon />}
+                        <Stack direction={{ xs: 'column', lg: 'row' }} spacing={2} alignItems={{ lg: 'center' }} justifyContent="space-between" sx={{ mb: 2 }}>
+                            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} alignItems={{ sm: 'center' }} useFlexGap flexWrap="wrap">
+                            <Box sx={{
+                                display: 'flex',
+                                flexDirection: 'row-reverse',
+                                alignItems: 'center',
+                                bgcolor: 'action.hover',
+                                borderRadius: 10,
+                                px: 1,
+                                width: '260px',
+                                maxWidth: '100%',
+                                height: '42px',
+                                border: '1px solid',
+                                borderColor: 'primary.main',
+                                overflow: 'hidden'
+                            }}>
+                                {searchTerm !== '' ? (
+                                    <Tooltip title={t('sigweb_clear')}>
+                                        <IconButton aria-label={t('sigweb_clear')} onClick={() => { setSearchTerm(''); setPage(0); }} size="small" sx={{ color: 'primary.main', flexShrink: 0, width: '42px', height: '42px' }}>
+                                            <CloseIcon />
                                         </IconButton>
                                     </Tooltip>
-                                    <TextField
-                                        inputRef={searchInputRef}
-                                        placeholder={t('search')}
-                                        variant="standard"
-                                        fullWidth
-                                        value={searchTerm}
-                                        onChange={handleSearchChange}
-                                        InputProps={{
-                                            disableUnderline: true,
-                                            sx: { ml: 1, fontSize: '0.9rem', visibility: isSearchExpanded ? 'visible' : 'hidden', opacity: isSearchExpanded ? 1 : 0, transition: 'opacity 0.2s ease-in-out' }
-                                        }}
-                                    />
-                                </Box>
-                            </ClickAwayListener>
+                                ) : <SearchIcon sx={{ color: 'primary.main', mx: '9px', flexShrink: 0 }} />}
+                                <TextField
+                                    placeholder={t('search')}
+                                    variant="standard"
+                                    fullWidth
+                                    value={searchTerm}
+                                    onChange={handleSearchChange}
+                                    inputProps={{ 'aria-label': t('search') }}
+                                    InputProps={{ disableUnderline: true, sx: { ml: 1, fontSize: '0.9rem' } }}
+                                />
+                            </Box>
                             <TextField
                                 size="small"
                                 type="date"
                                 label={t('dateFrom') || 'Fecha desde'}
                                 InputLabelProps={{ shrink: true }}
                                 value={contractDateFrom}
-                                onChange={e => { setContractDateFrom(e.target.value); setPage(0); }}
+                                onChange={e => {
+                                    const date = e.target.value;
+                                    if (date && !contractDateFrom && !contractDateTo) setContractDateTo(date);
+                                    setContractDateFrom(date);
+                                    setPage(0);
+                                }}
                                 sx={{ minWidth: 160 }}
                             />
                             <TextField
@@ -565,6 +655,9 @@ function ContractsIndex() {
                             </Button>
                         </Stack>
 
+                        {contractsError && <Alert severity="error" sx={{ mb: 2 }} action={
+                            <Button color="inherit" size="small" onClick={() => setRefreshKey(key => key + 1)}>{t('refresh')}</Button>
+                        }>{t('signedContractsLoadError')}</Alert>}
                         {loading && <LinearProgress sx={{ mb: 2, borderRadius: 1 }} />}
 
                         {isSmallScreen
@@ -604,6 +697,11 @@ function ContractsIndex() {
                 open={isWizardOpen}
                 onClose={handleCloseWizard}
                 onComplete={handleWizardComplete}
+                onSeasonChanged={() => {
+                    setContractSeasons(previous => ({ ...previous, loaded: false }));
+                    setSeasonRefreshKey(key => key + 1);
+                }}
+                seasonId={selectedSeason}
                 initialEmployee={wizardEmployee}
                 initialStep={wizardInitialStep}
             />

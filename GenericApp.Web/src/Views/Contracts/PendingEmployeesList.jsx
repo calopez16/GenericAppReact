@@ -3,12 +3,12 @@ import { Box, Button, Card, CardContent, Skeleton, Stack, Table, TableBody, Tabl
 import NoteAddIcon from '@mui/icons-material/NoteAdd';
 import EmptyData from '@layout/EmptyData';
 
-const PendingEmployeesList = ({ employees, loading, t, rowsPerPage, isSearch, onNewContract }) => {
+const PendingEmployeesList = ({ employees, loading, t, rowsPerPage, isSearch, onNewContract, canCreateContract }) => {
     const theme = useTheme();
     const isMobile = useMediaQuery(theme.breakpoints.down('sm'));
     const name = employee => `${employee.nombre || ''} ${employee.apellidoPaterno || ''} ${employee.apellidoMaterno || ''}`.trim();
     const action = employee => (
-        <Button variant="contained" startIcon={<NoteAddIcon />} onClick={() => onNewContract(employee)}>
+        <Button variant="contained" startIcon={<NoteAddIcon />} disabled={!canCreateContract} onClick={() => onNewContract(employee)}>
             {t('newContract')}
         </Button>
     );

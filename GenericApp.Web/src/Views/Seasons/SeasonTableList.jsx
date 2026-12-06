@@ -17,6 +17,8 @@ import {
 } from '@mui/material';
 import EditIcon from '@mui/icons-material/Edit';
 import DeleteIcon from '@mui/icons-material/Delete';
+import LockOpenIcon from '@mui/icons-material/LockOpen';
+import LockIcon from '@mui/icons-material/Lock';
 import EmptyData from '@layout/EmptyData';
 
 const ANIMATION_DURATION = 500;
@@ -42,8 +44,9 @@ const SeasonListTable = ({
     t,
     handleOpenEditSeason,
     handleToggleSeasonStatus,
+    handleToggleOpenStatus,
     handleOpenDeleteConfirmation,
-    setSelectedSeason,
+    changingSeasonId,
     deletingId,
     isSearch = false,
     rowsPerPage = 5
@@ -97,6 +100,7 @@ const SeasonListTable = ({
                                     <Box sx={{ display: 'flex', justifyContent: 'center', gap: 1 }}>
                                         <Skeleton variant="circular" width={30} height={30} />
                                         <Skeleton variant="circular" width={30} height={30} />
+                                        <Skeleton variant="circular" width={30} height={30} />
                                     </Box>
                                 </TableCell>
                             </TableRow>
@@ -144,6 +148,18 @@ const SeasonListTable = ({
                                         </TableCell>
                                         <TableCell align="center">
                                             <Box sx={{ display: 'flex', justifyContent: 'center', gap: 1 }}>
+                                                <Tooltip title={t(season.isClosed ? 'season_open' : 'season_close')}>
+                                                    <span>
+                                                        <IconButton
+                                                            aria-label={t(season.isClosed ? 'season_open' : 'season_close')}
+                                                            onClick={() => handleToggleOpenStatus(season)}
+                                                            disabled={isDeleting || changingSeasonId !== null}
+                                                            sx={{ color: 'white', bgcolor: season.isClosed ? 'success.main' : 'warning.main', '&:hover': { bgcolor: season.isClosed ? 'success.dark' : 'warning.dark' }, p: 1 }}
+                                                        >
+                                                            {season.isClosed ? <LockOpenIcon fontSize="small" /> : <LockIcon fontSize="small" />}
+                                                        </IconButton>
+                                                    </span>
+                                                </Tooltip>
                                                 <Tooltip title={t('edit')}>
                                                     <IconButton
                                                         onClick={() => handleOpenEditSeason(season)}

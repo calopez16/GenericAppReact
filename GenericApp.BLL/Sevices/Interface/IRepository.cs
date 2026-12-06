@@ -24,6 +24,15 @@ namespace GenericApp.BLL.Sevices.Interface
         /// <returns>Tarea que representa la operación asíncrona. El resultado es True si se guardó exitosamente, false en caso contrario.</returns>
         Task<bool> Add<T>(T entity) where T : class;
 
+        /// <summary>Agrega una entidad al seguimiento sin guardar los cambios todavía.</summary>
+        void AddPending<T>(T entity) where T : class;
+
+        /// <summary>Guarda los cambios de las entidades bajo seguimiento y propaga los errores.</summary>
+        Task<int> SaveChangesAsync();
+
+        /// <summary>Ejecuta una operación en una transacción serializable, confirmándola al terminar sin errores.</summary>
+        Task<T> ExecuteSerializableAsync<T>(Func<Task<T>> operation);
+
         /// <summary>
         /// Agrega asíncronamente un rango de entidades a la base de datos y guarda los cambios.
         /// </summary>
@@ -111,10 +120,10 @@ namespace GenericApp.BLL.Sevices.Interface
         Task<bool> Update<T>(T entity) where T : class;
 
         /// <summary>
-        /// Devuelve asíncronamente un IQueryable para construir consultas complejas.
+        /// Devuelve asíncronamente un IQueryable con seguimiento para construir consultas complejas.
         /// </summary>
         /// <typeparam name="T">Tipo de entidad.</typeparam>
-        /// <returns>Tarea que representa la operación asíncrona. El resultado es un IQueryable sin seguimiento.</returns>
+        /// <returns>Tarea que representa la operación asíncrona. El resultado es un IQueryable con seguimiento.</returns>
         Task<IQueryable<T>> Query<T>() where T : class;
 
         /// <summary>

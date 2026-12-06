@@ -60,7 +60,7 @@ const getCurrentLocalDateTimeValue = () => {
     return now.toISOString().slice(0, 16);
 };
 
-const ContractWizardModal = ({ open, onClose, onComplete, initialEmployee = null, initialStep = 0 }) => {
+const ContractWizardModal = ({ open, onClose, onComplete, onSeasonChanged, seasonId, initialEmployee = null, initialStep = 0 }) => {
     const { t } = useTranslation();
     const theme = useTheme();
     const { companySelected, userName } = useContext(AppContext);
@@ -420,6 +420,7 @@ const ContractWizardModal = ({ open, onClose, onComplete, initialEmployee = null
                 const payload = {
                     idEmployee: selectedEmployee.idEmployee,
                     idCompany: companySelected.idCompany,
+                    idSeason: seasonId,
                     templateIds: selectedTemplates.map(t => t.idTemplate),
                     signatureBase64: base64Image, // Enviado directamente
                     signatureString: sigString,
@@ -438,8 +439,12 @@ const ContractWizardModal = ({ open, onClose, onComplete, initialEmployee = null
                         });
                     }
                     handleClose();
+                } else if (result?.conflict === 'contractSeasonChanged') {
+                    ShowMessage(t('contractSeasonChanged'), 'error');
+                    handleClose();
+                    onSeasonChanged();
                 } else {
-                    ShowMessage(result.message || t('error'), 'error');
+                    ShowMessage(result?.message || t('error'), 'error');
                 }
             } catch (error) {
                 console.error('Error saving contract:', error);
