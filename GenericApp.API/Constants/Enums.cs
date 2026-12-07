@@ -44,6 +44,8 @@
         turno,
         salarioDiarioBase,
         fechaInicioContrato,
+        FechaInicioContrato_FormatoLargo,
+        FechaInicioContrato_FormatoLargo2,
         fechaTerminacionContrato,
         fechaActualFormatoCorto,
         fechaActualFormatoLargo,

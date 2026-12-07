@@ -38,6 +38,8 @@ import FormatAlignLeftIcon from '@mui/icons-material/FormatAlignLeft';
 import FormatAlignCenterIcon from '@mui/icons-material/FormatAlignCenter';
 import FormatAlignRightIcon from '@mui/icons-material/FormatAlignRight';
 import FormatAlignJustifyIcon from '@mui/icons-material/FormatAlignJustify';
+import FormatIndentDecreaseIcon from '@mui/icons-material/FormatIndentDecrease';
+import FormatIndentIncreaseIcon from '@mui/icons-material/FormatIndentIncrease';
 import FormatColorTextIcon from '@mui/icons-material/FormatColorText';
 import TableViewIcon from '@mui/icons-material/TableView';
 import TableChartIcon from '@mui/icons-material/TableChart';
@@ -178,6 +180,87 @@ const ResizableTableRow = TableRow.extend({
                 if (dispatch) dispatch(tr);
                 return true;
             },
+        };
+    },
+});
+
+const updateSelectedTextBlocks = (state, dispatch, update) => {
+    const { from, to, $from, empty } = state.selection;
+    const positions = [];
+    if (empty) {
+        for (let depth = $from.depth; depth > 0; depth--) {
+            if (['paragraph', 'heading'].includes($from.node(depth).type.name)) {
+                positions.push($from.before(depth));
+                break;
+            }
+        }
+    } else {
+        state.doc.nodesBetween(from, to, (node, pos) => {
+            if (['paragraph', 'heading'].includes(node.type.name)) positions.push(pos);
+        });
+    }
+    if (!positions.length) return false;
+    if (dispatch) {
+        const tr = state.tr;
+        positions.forEach(pos => {
+            const node = tr.doc.nodeAt(pos);
+            tr.setNodeMarkup(pos, undefined, { ...node.attrs, ...update(node.attrs) });
+        });
+        dispatch(tr);
+    }
+    return true;
+};
+
+const TextIndent = Extension.create({
+    name: 'textIndent',
+
+    addGlobalAttributes() {
+        return [{
+            types: ['paragraph', 'heading'],
+            attributes: {
+                indent: {
+                    default: 0,
+                    parseHTML: element => {
+                        const match = /^(\d+(?:\.\d+)?)px$/.exec(element.style.marginLeft);
+                        return match ? Math.min(Number(match[1]), 80) : 0;
+                    },
+                    renderHTML: attributes => attributes.indent ? { style: `margin-left: ${attributes.indent}px` } : {},
+                },
+            },
+        }];
+    },
+
+    addCommands() {
+        return {
+            adjustTextIndent: delta => ({ state, dispatch }) => updateSelectedTextBlocks(state, dispatch, attrs => ({
+                indent: Math.max(0, Math.min(80, (attrs.indent || 0) + delta)),
+            })),
+        };
+    },
+});
+
+const TextLineHeight = Extension.create({
+    name: 'textLineHeight',
+
+    addGlobalAttributes() {
+        return [{
+            types: ['paragraph', 'heading'],
+            attributes: {
+                lineHeight: {
+                    default: null,
+                    parseHTML: element => {
+                        const value = element.style.lineHeight;
+                        return /^(?:\d+(?:\.\d+)?|\.\d+)$/.test(value) && Number(value) >= 0.75 && Number(value) <= 3 ? value : null;
+                    },
+                    renderHTML: attributes => attributes.lineHeight ? { style: `line-height: ${attributes.lineHeight}` } : {},
+                },
+            },
+        }];
+    },
+
+    addCommands() {
+        return {
+            setTextLineHeight: lineHeight => ({ state, dispatch }) => updateSelectedTextBlocks(state, dispatch, () => ({ lineHeight })),
         };
     },
 });
@@ -462,8 +545,10 @@ const EditorToolbar = ({ editor, t }) => {
     };
 
     // -- Font-size select --
-    const FONT_SIZES = ['10px', '12px', '14px', '16px', '18px', '20px', '24px', '30px', '36px', '48px'];
+    const FONT_SIZES = ['6px', '8px', '10px', '12px', '14px', '16px', '18px', '20px', '24px', '30px', '36px', '48px'];
     const activeFontSize = editor.getAttributes('textStyle').fontSize ?? '14px';
+    const lineHeights = ['0.75', '1', '1.15', '1.5', '1.75', '2', '2.5', '3'];
+    const activeLineHeight = editor.getAttributes(headingValue === 'p' ? 'paragraph' : 'heading').lineHeight ?? '';
 
     // -- Font-family select --
     const FONT_FAMILIES = [
@@ -489,6 +574,8 @@ const EditorToolbar = ({ editor, t }) => {
     // -- Row height helper --
     const ROW_HEIGHTS = [
         { label: t('contractTemplate_toolbar_rowHeightAuto'), value: '' },
+        { label: '5px', value: '5px' },
+        { label: '10px', value: '10px' },
         { label: '20px', value: '20px' },
         { label: '30px', value: '30px' },
         { label: '40px', value: '40px' },
@@ -615,6 +702,21 @@ const EditorToolbar = ({ editor, t }) => {
                     ))}
                 </Select>
 
+                <Tooltip title={t('contractTemplate_toolbar_lineHeight')}>
+                    <Select
+                        size="small"
+                        value={activeLineHeight}
+                        onChange={(e) => editor.chain().focus().setTextLineHeight(e.target.value || null).run()}
+                        displayEmpty
+                        inputProps={{ 'aria-label': t('contractTemplate_toolbar_lineHeight') }}
+                        sx={{ fontSize: '0.78rem', height: 28, minWidth: 80, flexShrink: 0, '& .MuiOutlinedInput-notchedOutline': { borderColor: 'divider' } }}
+                    >
+                        <MenuItem value="">{t('contractTemplate_toolbar_lineHeightDefault')}</MenuItem>
+                        {activeLineHeight && !lineHeights.includes(activeLineHeight) && <MenuItem value={activeLineHeight}>{activeLineHeight}</MenuItem>}
+                        {lineHeights.map(value => <MenuItem key={value} value={value}>{value}</MenuItem>)}
+                    </Select>
+                </Tooltip>
+
                 <ToolbarDivider />
 
                 {/* Bold · Italic · Underline · Strike */}
@@ -734,6 +836,21 @@ const EditorToolbar = ({ editor, t }) => {
                     <Tooltip title={t('contractTemplate_toolbar_alignJustify')}>
                         <IconButton size="small" onClick={() => editor.chain().focus().setTextAlign('justify').run()} sx={useBtnSx(editor.isActive({ textAlign: 'justify' }))}>
                             <FormatAlignJustifyIcon fontSize="small" />
+                        </IconButton>
+                    </Tooltip>
+                </Box>
+
+                <ToolbarDivider />
+
+                <Box sx={{ display: 'flex', gap: 0.5, flexShrink: 0 }}>
+                    <Tooltip title={t('contractTemplate_toolbar_decreaseIndent')}>
+                        <IconButton aria-label={t('contractTemplate_toolbar_decreaseIndent')} size="small" onClick={() => editor.chain().focus().adjustTextIndent(-10).run()} sx={useBtnSx(false)}>
+                            <FormatIndentDecreaseIcon fontSize="small" />
+                        </IconButton>
+                    </Tooltip>
+                    <Tooltip title={t('contractTemplate_toolbar_increaseIndent')}>
+                        <IconButton aria-label={t('contractTemplate_toolbar_increaseIndent')} size="small" onClick={() => editor.chain().focus().adjustTextIndent(10).run()} sx={useBtnSx(false)}>
+                            <FormatIndentIncreaseIcon fontSize="small" />
                         </IconButton>
                     </Tooltip>
                 </Box>
@@ -1008,6 +1125,8 @@ const ContractTemplateFormModal = ({ open, handleClose, data, isEditing, setData
             TextAlign.configure({
                 types: ['heading', 'paragraph'],
             }),
+            TextIndent,
+            TextLineHeight,
             Table.configure({ resizable: true }),
             ResizableTableRow,
             BorderlessTableHeader,

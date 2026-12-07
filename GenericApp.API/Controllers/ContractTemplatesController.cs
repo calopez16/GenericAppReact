@@ -3,6 +3,7 @@ using AngleSharp.Html.Dom;
 using AsDom = AngleSharp.Dom;
 using AutoMapper;
 using GenericApp.API.Constants;
+using GenericApp.API.Helpers;
 using GenericApp.API.Models;
 using GenericApp.BLL.Sevices.Interface;
 using GenericApp.Data.Models;
@@ -623,7 +624,8 @@ namespace GenericApp.API.Controllers
                     }
                     else
                     {
-                        var pItem = col.Item().ExtendHorizontal();
+                        var pItem = col.Item().ExtendHorizontal().Element(container => PdfTextIndent.Apply(container, el));
+                        pItem = PdfLineHeight.Apply(pItem, el);
                         if (!compact) pItem = pItem.PaddingBottom(8);
                         pItem.Text(t =>
                         {
@@ -634,7 +636,7 @@ namespace GenericApp.API.Controllers
                     break;
 
                 case "H1":
-                    col.Item().ExtendHorizontal().PaddingTop(6).PaddingBottom(8)
+                    col.Item().ExtendHorizontal().Element(container => PdfTextIndent.Apply(container, el)).Element(container => PdfLineHeight.Apply(container, el)).PaddingTop(6).PaddingBottom(8)
                         .DefaultTextStyle(s => s.FontSize(22).Bold())
                         .Text(t =>
                         {
@@ -644,7 +646,7 @@ namespace GenericApp.API.Controllers
                     break;
 
                 case "H2":
-                    col.Item().ExtendHorizontal().PaddingTop(5).PaddingBottom(7)
+                    col.Item().ExtendHorizontal().Element(container => PdfTextIndent.Apply(container, el)).Element(container => PdfLineHeight.Apply(container, el)).PaddingTop(5).PaddingBottom(7)
                         .DefaultTextStyle(s => s.FontSize(17).Bold())
                         .Text(t =>
                         {
@@ -654,7 +656,7 @@ namespace GenericApp.API.Controllers
                     break;
 
                 case "H3":
-                    col.Item().ExtendHorizontal().PaddingTop(4).PaddingBottom(6)
+                    col.Item().ExtendHorizontal().Element(container => PdfTextIndent.Apply(container, el)).Element(container => PdfLineHeight.Apply(container, el)).PaddingTop(4).PaddingBottom(6)
                         .DefaultTextStyle(s => s.FontSize(13).Bold())
                         .Text(t =>
                         {
@@ -903,6 +905,11 @@ namespace GenericApp.API.Controllers
                             // QuestPDF needs ~1.3× the font size for a single text line
                             float compactFontSize = Math.Clamp(availableForText / 1.3f, 5f, 11f);
                             var firstP = cell.QuerySelector("p");
+                            if (firstP != null)
+                            {
+                                paddedCell = PdfTextIndent.Apply(paddedCell, firstP);
+                                paddedCell = PdfLineHeight.Apply(paddedCell, firstP);
+                            }
                             paddedCell
                                 .DefaultTextStyle(s => s.FontSize(compactFontSize))
                                 .Text(t =>
