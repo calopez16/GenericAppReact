@@ -7,7 +7,6 @@ using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using System.Data;
 
 namespace GenericApp.API.Controllers
 {
@@ -75,6 +74,8 @@ namespace GenericApp.API.Controllers
                     Description = s.Description,
                     IdSeason = s.IdSeason,
                     IsActive = s.IsActive,
+                    IsClosed = s.IsClosed,
+                    IdCompany = s.IdCompany,
                     InitialDate = s.InitialDate,
                     EndDate = s.EndDate
                 })
@@ -110,36 +111,50 @@ namespace GenericApp.API.Controllers
         }
 
         /// <summary>
-        /// Agrega una nueva entidad Season a la base de datos, validando que las fechas no se solapen con temporadas activas existentes.
+        /// Crea una temporada abierta. Si hay temporadas abiertas, requiere confirmar sus IDs en SeasonsToClose.
+        /// El cierre de las temporadas confirmadas y la creación se realizan en una transacción.
         /// </summary>
-        /// <param name="model">El SeasonDTO con los datos de la temporada a crear.</param>
-        /// <returns>La entidad Season creada o un conflicto si hay solapamiento de fechas.</returns>
+        /// <param name="model">Datos de la temporada y, tras un conflicto openSeasons, los IDs confirmados.</param>
+        /// <returns>La temporada creada o un conflicto por fechas, nombre o temporadas abiertas.</returns>
         [HttpPost]
         public async Task<ActionResult> AddSeason([FromBody] SeasonDTO model)
         {
-            if (await CheckDateOverlap(model.InitialDate, model.EndDate, model.Name))
+            return await _repository.ExecuteSerializableAsync<ActionResult>(async () =>
             {
-                return Conflict(
-                    new ApiResponse
-                    {
-                        Conflict = $"El nombre o los rangos de fechas ya existen"
-                    }
-                );
-            }
+                if (await CheckDateOverlap(model.InitialDate, model.EndDate, model.Name))
+                {
+                    return Conflict(new ApiResponse { Conflict = "El nombre o los rangos de fechas ya existen" });
+                }
 
-            var seasonDB = _mapper.Map<Season>(model);
-            seasonDB.IsActive = true;
-            seasonDB.IsDeleted = false;
-            var result = await _repository.Add(seasonDB);
+                var query = await _repository.Query<Season>();
+                var openSeasons = await query
+                    .Where(s => !(s.IsDeleted ?? false) && !(s.IsClosed ?? false))
+                    .OrderBy(s => s.IdSeason)
+                    .ToListAsync();
+                var openIds = openSeasons.Select(s => s.IdSeason).ToArray();
+                if (openIds.Length > 0 && (model.SeasonsToClose == null ||
+                    !openIds.SequenceEqual(model.SeasonsToClose.OrderBy(id => id))))
+                {
+                    return Conflict(new ApiResponse { Conflict = "openSeasons", Data = openIds });
+                }
 
-            if (!result)
-                return BadRequest(new ApiResponse());
+                foreach (var season in openSeasons)
+                    season.IsClosed = true;
 
-            return Ok(new ApiResponse { Data = seasonDB });
+                var seasonDB = _mapper.Map<Season>(model);
+                seasonDB.IsClosed = false;
+                seasonDB.IsActive = true;
+                seasonDB.IsDeleted = false;
+                _repository.AddPending(seasonDB);
+                await _repository.SaveChangesAsync();
+
+                return Ok(new ApiResponse { Data = seasonDB });
+            });
         }
 
         /// <summary>
-        /// Actualiza una entidad Season existente, validando que las fechas no se solapen con otras temporadas activas.
+        /// Actualiza los datos de una temporada sin modificar su estado de apertura.
+        /// Valida que las fechas no se solapen con otras temporadas activas.
         /// </summary>
         /// <param name="model">El SeasonDTO con los datos actualizados.</param>
         /// <returns>La entidad Season actualizada o un NotFound/Conflicto si falla.</returns>
@@ -163,13 +178,8 @@ namespace GenericApp.API.Controllers
             seasonDB.Description = model.Description;
             seasonDB.InitialDate = model.InitialDate;
             seasonDB.EndDate = model.EndDate;
-            seasonDB.IsClosed = model.IsClosed;
 
-            var result = await _repository.Update(seasonDB);
-
-            if (!result)
-                return BadRequest(new ApiResponse());
-
+            await _repository.SaveChangesAsync();
             return Ok(new ApiResponse { Data = seasonDB });
         }
 
@@ -185,9 +195,7 @@ namespace GenericApp.API.Controllers
             if (season == null)
                 return NotFound(new ApiResponse());
             season.IsActive = false;
-            var result = await _repository.Update(season);
-            if (!result)
-                return BadRequest(new ApiResponse());
+            await _repository.SaveChangesAsync();
 
             var seasonDTO = _mapper.Map<SeasonDTO>(season);
             return Ok(new ApiResponse { Data = seasonDTO });
@@ -205,9 +213,7 @@ namespace GenericApp.API.Controllers
             if (season == null)
                 return NotFound(new ApiResponse());
             season.IsActive = true;
-            var result = await _repository.Update(season);
-            if (!result)
-                return BadRequest(new ApiResponse());
+            await _repository.SaveChangesAsync();
 
             var seasonDTO = _mapper.Map<SeasonDTO>(season);
             return Ok(new ApiResponse { Data = seasonDTO });
@@ -225,9 +231,7 @@ namespace GenericApp.API.Controllers
             if (season == null)
                 return NotFound(new ApiResponse());
             season.IsDeleted = true;
-            var result = await _repository.Update(season);
-            if (!result)
-                return BadRequest(new ApiResponse());
+            await _repository.SaveChangesAsync();
 
             var seasonDTO = _mapper.Map<SeasonDTO>(season);
             return Ok(new ApiResponse { Data = seasonDTO });
@@ -245,32 +249,47 @@ namespace GenericApp.API.Controllers
             if (season == null)
                 return NotFound(new ApiResponse());
             season.IsClosed = true;
-            var result = await _repository.Update(season);
-            if (!result)
-                return BadRequest(new ApiResponse());
+            await _repository.SaveChangesAsync();
 
             var seasonDTO = _mapper.Map<SeasonDTO>(season);
             return Ok(new ApiResponse { Data = seasonDTO });
         }
 
         /// <summary>
-        /// Abre una temporada existente (establece IsClosed = false).
+        /// Abre una temporada y cierra las demás abiertas, previa confirmación de sus IDs.
         /// </summary>
         /// <param name="id">El ID de la temporada a abrir.</param>
-        /// <returns>La SeasonDTO de la entidad actualizada.</returns>
+        /// <param name="seasonsToClose">IDs de las temporadas que se confirmó cerrar.</param>
+        /// <returns>La temporada actualizada o un conflicto con los IDs que requieren confirmación.</returns>
         [HttpPut("open/{id}")]
-        public async Task<ActionResult> OpenSeason(int id)
+        public async Task<ActionResult> OpenSeason(int id, [FromQuery] int[]? seasonsToClose)
         {
-            var season = await _repository.FirstOrDefault<Season>(x => x.IdSeason == id && !(x.IsDeleted ?? false));
-            if (season == null)
-                return NotFound(new ApiResponse());
-            season.IsClosed = false;
-            var result = await _repository.Update(season);
-            if (!result)
-                return BadRequest(new ApiResponse());
+            return await _repository.ExecuteSerializableAsync<ActionResult>(async () =>
+            {
+                var query = await _repository.Query<Season>();
+                var seasons = await query
+                    .Where(s => !(s.IsDeleted ?? false) && (s.IdSeason == id || !(s.IsClosed ?? false)))
+                    .ToListAsync();
+                var season = seasons.FirstOrDefault(s => s.IdSeason == id);
+                if (season == null)
+                    return NotFound(new ApiResponse());
 
-            var seasonDTO = _mapper.Map<SeasonDTO>(season);
-            return Ok(new ApiResponse { Data = seasonDTO });
+                var otherSeasons = seasons.Where(s => s.IdSeason != id).OrderBy(s => s.IdSeason).ToList();
+                var openIds = otherSeasons.Select(s => s.IdSeason).ToArray();
+                if (openIds.Length > 0 && (seasonsToClose == null ||
+                    !openIds.SequenceEqual(seasonsToClose.OrderBy(seasonId => seasonId))))
+                {
+                    return Conflict(new ApiResponse { Conflict = "openSeasons", Data = openIds });
+                }
+
+                foreach (var other in otherSeasons)
+                    other.IsClosed = true;
+                season.IsClosed = false;
+                await _repository.SaveChangesAsync();
+
+                var seasonDTO = _mapper.Map<SeasonDTO>(season);
+                return Ok(new ApiResponse { Data = seasonDTO });
+            });
         }
 
         /// <summary>

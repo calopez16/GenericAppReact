@@ -27,10 +27,11 @@ import { AppContext } from '@helpers/AppContext';
 import { DataAPISeasonsService } from '@data/Seasons/Data';
 import { useTranslation } from 'react-i18next';
 import { ShowMessage } from '@helpers/NotificationService';
+import ConfirmationModal from '@layout/ConfirmationModal';
 
 dayjs.extend(customParseFormat);
 
-const SeasonFormModal = ({ open, handleClose, data, isEditing, setData }) => {
+const SeasonFormModal = ({ open, handleClose, data, isEditing, onSaved, onToggleOpenStatus, isClosingOrOpening }) => {
     const { t } = useTranslation();
     const dataService = DataAPISeasonsService();
     const { companySelected } = useContext(AppContext);
@@ -56,7 +57,7 @@ const SeasonFormModal = ({ open, handleClose, data, isEditing, setData }) => {
     });
 
     const [isLoading, setIsLoading] = useState(false);
-    const [isClosingOrOpening, setIsClosingOrOpening] = useState(false);
+    const [pendingCreation, setPendingCreation] = useState(null);
 
     const [validationErrors, setValidationErrors] = useState({
         name: false,
@@ -77,7 +78,7 @@ const SeasonFormModal = ({ open, handleClose, data, isEditing, setData }) => {
                     endDate: parseDateToDayjs(data.endDate),
                     isClosed: data.isClosed ?? false,
                     isActive: data.isActive ?? true,
-                    idCompany: companySelected.idCompany || null,
+                    idCompany: data.idCompany || companySelected.idCompany || null,
                 });
             } else if (!isEditing) {
                 setFormData({
@@ -197,35 +198,7 @@ const SeasonFormModal = ({ open, handleClose, data, isEditing, setData }) => {
                 idCompany: formData.idCompany,
             };
 
-            let response;
-            let messageKey;
-            if (isEditing) {
-                response = await dataService.editData(seasonPayload, true);
-                messageKey = 'recordEditedSuccessPlural';
-            } else {
-                response = await dataService.addData(seasonPayload, true);
-                messageKey = 'recordAddedSuccessPlural';
-            }
-
-            if (response.responseCode === 409) {
-                ShowMessage(t('dataAlreadyExists') + ": " + response.conflict, 'warning');
-                return;
-            }
-
-            if (response.success) {
-                if (isEditing) {
-                    setData(prevData =>
-                        prevData.map(season =>
-                            season.idSeason === seasonPayload.idSeason ? { ...season, ...response.data } : season
-                        )
-                    );
-                } else {
-                    setData(prevData => [...prevData, { ...seasonPayload, idSeason: response.data.idSeason, isActive: response.data.isActive }]);
-                }
-            }
-
-            handleClose();
-            ShowMessage(t(messageKey), 'success');
+            await saveSeason(seasonPayload);
         } catch (error) {
             ShowMessage(t('error'), 'error');
             console.error("Error saving season:", error);
@@ -234,45 +207,50 @@ const SeasonFormModal = ({ open, handleClose, data, isEditing, setData }) => {
         }
     };
 
-    const handleToggleCloseStatus = async () => {
-        if (!isEditing || !formData.idSeason) return;
-
-        const willClose = !formData.isClosed;
-
-        try {
-            setIsClosingOrOpening(true);
-            let response;
-
-            if (willClose) {
-                response = await dataService.close(formData.idSeason);
-            } else {
-                response = await dataService.open(formData.idSeason);
-            }
-
-            if (response.success) {
-                setFormData(prev => ({ ...prev, isClosed: willClose }));
-
-                setData(prevData =>
-                    prevData.map(season =>
-                        season.idSeason === formData.idSeason ? { ...season, isClosed: willClose } : season
-                    )
-                );
-
-                const messageKey = willClose ? t('season_closeSuccesfully') : t('season_openSuccesfully');
-                ShowMessage(messageKey, 'success');
-
-                handleClose();
-            } else {
-                ShowMessage(t('season_errorUpdate'), 'error');
-            }
-        } catch (error) {
-            ShowMessage(t('error'), 'error');
-            console.error("Error toggling close status:", error);
-        } finally {
-            setIsClosingOrOpening(false);
+    const saveSeason = async (seasonPayload) => {
+        let response;
+        let messageKey;
+        if (isEditing) {
+            response = await dataService.editData(seasonPayload, true);
+            messageKey = 'recordEditedSuccessPlural';
+        } else {
+            response = await dataService.addData(seasonPayload, true);
+            messageKey = 'recordAddedSuccessPlural';
         }
+
+        if (response.responseCode === 409 && response.conflict === 'openSeasons') {
+            setPendingCreation({ payload: seasonPayload, seasonsToClose: response.data });
+            return;
+        }
+
+        if (response.responseCode === 409) {
+            ShowMessage(t('dataAlreadyExists') + ": " + response.conflict, 'warning');
+            return;
+        }
+
+        if (response.success) {
+            onSaved();
+        }
+
+        handleClose();
+        ShowMessage(t(messageKey), 'success');
     };
 
+    const handleConfirmReplace = async () => {
+        const pending = pendingCreation;
+        setPendingCreation(null);
+        if (!pending) return;
+
+        try {
+            setIsLoading(true);
+            await saveSeason({ ...pending.payload, seasonsToClose: pending.seasonsToClose });
+        } catch (error) {
+            ShowMessage(t('error'), 'error');
+            console.error("Error saving season:", error);
+        } finally {
+            setIsLoading(false);
+        }
+    };
 
     const toggleButtonText = formData.isClosed ?
         (t('season_open')) :
@@ -395,7 +373,7 @@ const SeasonFormModal = ({ open, handleClose, data, isEditing, setData }) => {
                             color={formData.isClosed ? "success" : "error"}
                             variant="contained"
                             disableElevation
-                            onClick={handleToggleCloseStatus}
+                            onClick={() => onToggleOpenStatus({ idSeason: formData.idSeason, name: formData.name, isClosed: formData.isClosed })}
                             disabled={isClosingOrOpening || isLoading}
                             sx={{
                                 order: { xs: 1, sm: 1 },
@@ -441,6 +419,17 @@ const SeasonFormModal = ({ open, handleClose, data, isEditing, setData }) => {
                 </DialogActions>
                 </form>
             </Dialog>
+
+            <ConfirmationModal
+                open={!!pendingCreation}
+                onClose={() => setPendingCreation(null)}
+                onConfirm={handleConfirmReplace}
+                title={t('season_confirmReplaceTitle')}
+                message={t('season_confirmReplaceMessage')}
+                confirmText={t('confirm')}
+                cancelText={t('cancel')}
+                type="warning"
+            />
         </>
     );
 };

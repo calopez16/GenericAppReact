@@ -46,7 +46,7 @@ const initialManifestStructure = {
     exitDate: new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }),
     temperatureTrailerBoxF: null,
     temperatureTrailerBoxC: null,
-    seasonYear: new Date().getFullYear(),
+    idSeason: null,
     idDriver: '',
     trailerPlate: '',
     trailerBoxPlate: '',
@@ -69,7 +69,6 @@ const initialManifestStructure = {
 const initialFormData = {
     idShipment: 0,
     shipmentDate: new Date().toISOString().split('T')[0],
-    seasonYear: new Date().getFullYear(),
     name: '',
     rfc: '',
     address: '',
@@ -106,10 +105,14 @@ function ShipmentAddOrEdit() {
     const [isLoading, setIsLoading] = useState(isEditing);
     const [activeTab, setActiveTab] = useState(0);
     const [clients, setClients] = useState([]);
+    const [seasons, setSeasons] = useState([]);
+    const [seasonsLoading, setSeasonsLoading] = useState(true);
+    const [seasonsFailed, setSeasonsFailed] = useState(false);
     const [drivers, setDrivers] = useState([]);
     const [trailerBoxTypes, setTrailerBoxTypes] = useState([]);
     const [shippingCos, setShippingCos] = useState([]);
     const [isConfirmDeleteModalOpen, setIsConfirmDeleteModalOpen] = useState(false);
+    const [isConfirmClosedSeasonOpen, setIsConfirmClosedSeasonOpen] = useState(false);
     const [palletToDeletePos, setPalletToDeletePos] = useState(null);
     const [copyModeInfo, setCopyModeInfo] = useState({ active: false, pos: null, confirm: null, cancel: null });
     const [loadingTrailerPlate, setLoadingTrailerPlate] = useState(false);
@@ -170,6 +173,35 @@ function ShipmentAddOrEdit() {
         fetchTrailerBoxTypes();
         fetchShippingCompanies();
     }, []);
+
+    useEffect(() => {
+        let cancelled = false;
+        const loadSeasons = async () => {
+            try {
+                const response = await shipmentDataService.getSeasons();
+                if (!response?.success || !Array.isArray(response.data)) throw new Error('Unable to load seasons');
+                if (cancelled) return;
+                setSeasons(response.data);
+                const openSeason = response.data.find(season => season.isActive && !season.isClosed);
+                if (!isEditing && openSeason) {
+                    setFormData(prev => ({
+                        ...prev,
+                        manifests: prev.manifests.map(manifest => manifest.idSeason ? manifest : { ...manifest, idSeason: openSeason.idSeason })
+                    }));
+                }
+            } catch (error) {
+                if (!cancelled) {
+                    setSeasonsFailed(true);
+                    ShowMessage(t('season_loadError'), 'error');
+                    console.error('Error loading seasons:', error);
+                }
+            } finally {
+                if (!cancelled) setSeasonsLoading(false);
+            }
+        };
+        loadSeasons();
+        return () => { cancelled = true; };
+    }, [isEditing]);
 
     useEffect(() => {
         if (isEditing && clients.length > 0) {
@@ -340,7 +372,12 @@ function ShipmentAddOrEdit() {
 
         if (!formData.shipmentDate) newErrors.shipmentDate = true;
         if (!formData.idClient) newErrors.idClient = true;
+        if (!currentManifest.idSeason) newErrors.idSeason = true;
 
+        if (seasonsLoading || seasonsFailed) {
+            ShowMessage(t('season_loadError'), 'error');
+            return;
+        }
 
         if (!currentManifest.idShippingCompany) newErrors.idShippingCompany = true;
         if (!currentManifest.idDriver) newErrors.idDriver = true;
@@ -360,8 +397,36 @@ function ShipmentAddOrEdit() {
 
         setIsLoading(true);
         try {
+            const response = await shipmentDataService.getSeasons();
+            if (!response?.success || !Array.isArray(response.data)) throw new Error('Unable to load seasons');
+            setSeasons(response.data);
+            const hasClosedSeason = formData.manifests.some(manifest => {
+                const season = response.data.find(item => item.idSeason === manifest.idSeason) || manifest.idSeasonNavigation;
+                return season?.isClosed === true;
+            });
+            if (hasClosedSeason) {
+                setIsConfirmClosedSeasonOpen(true);
+            } else {
+                await saveShipment();
+            }
+        } catch (error) {
+            ShowMessage(t('season_loadError'), 'error');
+            console.error('Error loading seasons:', error);
+        } finally {
+            setIsLoading(false);
+        }
+    };
+
+    const saveShipment = async () => {
+        setIsConfirmClosedSeasonOpen(false);
+        setIsLoading(true);
+        try {
             const method = isEditing ? shipmentDataService.editData : shipmentDataService.addData;
-            const response = await method(formData, true);
+            const payload = {
+                ...formData,
+                manifests: formData.manifests.map(({ idSeasonNavigation, ...manifest }) => manifest)
+            };
+            const response = await method(payload, true);
             if (response.isSuccess || response.success) {
                 ShowMessage(t('recordAddedSuccessPlural'), 'success');
                 navigate('/shipments');
@@ -691,7 +756,32 @@ function ShipmentAddOrEdit() {
 
                 <Grid container spacing={3}>
                     <Grid size={{ xs: 12, sm: 6, md: 3 }}>
-                        <TextField fullWidth type="number" label={t('season')} name="season" value={formData.manifests[activeTab]?.seasonYear || ''} onChange={handleManifestChange} />
+                        <Autocomplete
+                            options={seasons.filter(season => season.isActive === true)}
+                            getOptionLabel={(option) => option.name || String(option.idSeason)}
+                            isOptionEqualToValue={(option, value) => option.idSeason === value.idSeason}
+                            value={seasons.find(season => season.idSeason === formData.manifests[activeTab]?.idSeason) || formData.manifests[activeTab]?.idSeasonNavigation || null}
+                            loading={seasonsLoading}
+                            disabled={isEditing || seasonsLoading || seasonsFailed}
+                            onChange={(event, season) => {
+                                setErrors(prev => ({ ...prev, idSeason: false }));
+                                setFormData(prev => ({
+                                    ...prev,
+                                    manifests: prev.manifests.map((manifest, index) => index === activeTab
+                                        ? { ...manifest, idSeason: season?.idSeason || null, idSeasonNavigation: null }
+                                        : manifest)
+                                }));
+                            }}
+                            renderInput={(params) => (
+                                <TextField
+                                    {...params}
+                                    label={t('season')}
+                                    required
+                                    error={!!errors.idSeason || seasonsFailed}
+                                    helperText={seasonsFailed ? t('season_loadError') : errors.idSeason ? t('requiredField') : isEditing ? t('season_lockedForShipment') : !seasonsLoading && !seasons.some(season => season.isActive) ? t('season_noRegistered') : !seasonsLoading && !seasons.some(season => season.isActive && !season.isClosed) ? t('season_noOpen') : ''}
+                                />
+                            )}
+                        />
                     </Grid>
                     <Grid size={{ xs: 12, sm: 6, md: 3 }}>
                         <TextField fullWidth label={t('regFdaNo')} name="regFdaNo" value={formData.manifests[activeTab]?.regFdaNo || ''} onChange={handleManifestChange} />
@@ -975,6 +1065,17 @@ function ShipmentAddOrEdit() {
                 position={currentEditingPosition}
                 // PASAMOS EL ARREGLO DE PALLETS DEL MANIFIESTO ACTUAL
                 allPallets={formData.manifests[activeTab]?.manifestPallets || []}
+            />
+
+            <ConfirmationModal
+                open={isConfirmClosedSeasonOpen}
+                onClose={() => setIsConfirmClosedSeasonOpen(false)}
+                onConfirm={saveShipment}
+                title={t('season_confirmClosedTitle')}
+                message={t('season_confirmClosedShipment')}
+                confirmText={t('yes')}
+                cancelText={t('cancel')}
+                type="warning"
             />
 
             <ConfirmationModal

@@ -12,7 +12,13 @@ export const dataApiManifestsService = () => {
 
     return {
         ...genericService,
-        getDataCompanyPagination: (idCompany, pageNumber = 1, pageSize = 10, searchTerm = "") => GET(`${moduleSource}/${idCompany}/pagination?pageNumber=${pageNumber}&pageSize=${pageSize}&searchTerm=${searchTerm}`),
+        getDataCompanyPagination: (idCompany, pageNumber = 1, pageSize = 10, searchTerm = "", idSeason = '', shipmentDateFrom = '', shipmentDateTo = '') => {
+            const params = new URLSearchParams({ pageNumber, pageSize, searchTerm });
+            if (idSeason) params.set('idSeason', idSeason);
+            if (shipmentDateFrom) params.set('shipmentDateFrom', shipmentDateFrom);
+            if (shipmentDateTo) params.set('shipmentDateTo', shipmentDateTo);
+            return GET(`${moduleSource}/${idCompany}/pagination?${params}`);
+        },
 
     };
 };

@@ -1,5 +1,5 @@
 import createApiMethodsService from '@data/GenericApiMethods';
-import { GET,PUT } from '@data/GenericApiCalls';
+import { PUT } from '@data/GenericApiCalls';
 const moduleSource = "seasons";
 
 const dataMapper = (i, rowData) => {
@@ -12,6 +12,11 @@ export const DataAPISeasonsService = () => {
     return {
         ...genericService,
         close: (dataId) => PUT(`${moduleSource}/close/${dataId}`),
-        open: (dataId) => PUT(`${moduleSource}/open/${dataId}`)
+        open: (dataId, seasonsToClose = []) => {
+            const params = new URLSearchParams();
+            seasonsToClose.forEach(id => params.append('seasonsToClose', id));
+            const query = params.toString();
+            return PUT(`${moduleSource}/open/${dataId}${query ? `?${query}` : ''}`, null, true);
+        }
     };
 };

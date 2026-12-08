@@ -39,11 +39,18 @@ namespace GenericApp.API.Controllers
             [FromQuery] int pageNumber = 1,
             [FromQuery] int pageSize = 10,
             [FromQuery] string? searchTerm = null,
-            [FromQuery] bool? active = null
+            [FromQuery] bool? active = null,
+            [FromQuery] int? idSeason = null,
+            [FromQuery] DateTime? shipmentDate = null,
+            [FromQuery] DateTime? shipmentDateFrom = null,
+            [FromQuery] DateTime? shipmentDateTo = null
             )
         {
             try
             {
+                if (shipmentDateFrom.HasValue && shipmentDateTo.HasValue && shipmentDateFrom.Value.Date > shipmentDateTo.Value.Date)
+                    return BadRequest(new ApiResponse { Message = "La fecha inicial no puede ser posterior a la fecha final." });
+
                 if (pageNumber < 1) pageNumber = 1;
                 if (pageSize < 1) pageSize = 10;
 
@@ -57,6 +64,15 @@ namespace GenericApp.API.Controllers
 
                 query = query.Where(x => !(x.IdShipmentNavigation.IsDeleted ?? false));
                 query = query.Where(x => x.IdCompany == idCompany);
+
+                if (idSeason.HasValue)
+                    query = query.Where(x => x.IdSeason == idSeason.Value);
+                if (shipmentDate.HasValue)
+                    query = query.Where(x => x.IdShipmentNavigation.ShipmentDate == shipmentDate.Value.Date);
+                if (shipmentDateFrom.HasValue)
+                    query = query.Where(x => x.IdShipmentNavigation.ShipmentDate >= shipmentDateFrom.Value.Date);
+                if (shipmentDateTo.HasValue)
+                    query = query.Where(x => x.IdShipmentNavigation.ShipmentDate <= shipmentDateTo.Value.Date);
 
                 if (!string.IsNullOrWhiteSpace(searchTerm))
                 {
@@ -75,6 +91,7 @@ namespace GenericApp.API.Controllers
                 var totalRows = await query.CountAsync();
                 var data = await query
                 .OrderByDescending(s => s.CreationDate)
+                .ThenByDescending(s => s.IdManifest)
                 .Skip((pageNumber - 1) * pageSize)
                 .Take(pageSize)
                 .Select(x => new ManifestDTO

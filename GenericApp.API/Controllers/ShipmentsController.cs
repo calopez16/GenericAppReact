@@ -42,6 +42,20 @@ namespace GenericApp.API.Controllers
             _env = env;
         }
 
+        [HttpGet("seasons")]
+        public async Task<ActionResult> GetShipmentSeasons()
+        {
+            var query = await _repository.Query<Season>();
+            var seasons = await query
+                .Where(s => !(s.IsDeleted ?? false))
+                .OrderByDescending(s => s.InitialDate)
+                .ThenByDescending(s => s.IdSeason)
+                .Select(s => new { s.IdSeason, s.Name, s.IsActive, s.IsClosed })
+                .ToListAsync();
+
+            return Ok(new ApiResponse { Data = seasons });
+        }
+
         [HttpGet("{idCompany}/pagination")]
         public async Task<ActionResult> GetShipmentsPagination(
             int idCompany,
@@ -131,6 +145,12 @@ namespace GenericApp.API.Controllers
                     TemperatureTrailerBoxF = m.TemperatureTrailerBoxF,
                     IdSeason = m.IdSeason,
                     SeasonYear = m.IdSeasonNavigation.SeasonYear,
+                    IdSeasonNavigation = new SeasonDTO
+                    {
+                        IdSeason = m.IdSeason,
+                        Name = m.IdSeasonNavigation.Name,
+                        IsClosed = m.IdSeasonNavigation.IsClosed
+                    },
                     TrailerPlate = m.TrailerPlate,
                     TrailerBoxPlate = m.TrailerBoxPlate,
                     TrailerPlateEconomicNumber = m.TrailerPlateEconomicNumber,
@@ -239,6 +259,11 @@ namespace GenericApp.API.Controllers
                     IdSeason = m.IdSeason,
                     ClientCode = s.IdClientNavigation.Code,
                     SeasonYear = m.IdSeasonNavigation.SeasonYear,
+                    IdSeasonNavigation = new SeasonDTO
+                    {
+                        IdSeason = m.IdSeason,
+                        Name = m.IdSeasonNavigation.Name
+                    },
                     TrailerPlate = m.TrailerPlate,
                     TrailerPlateEconomicNumber = m.TrailerPlateEconomicNumber,
                     TrailerBoxPlate = m.TrailerBoxPlate,
@@ -367,7 +392,7 @@ namespace GenericApp.API.Controllers
                         });
 
                         t.Cell().PaddingBottom(1).Text("TEMPORADA:").FontSize(8).Style(labelStyle);
-                        t.Cell().Text($"{manifest.SeasonYear}").FontSize(7).Style(valueStyle);
+                        t.Cell().Text(manifest.IdSeasonNavigation?.Name ?? manifest.SeasonYear?.ToString() ?? "-").FontSize(7).Style(valueStyle);
 
                         t.Cell().PaddingBottom(1).Text("MIXTO:").FontSize(8).Style(labelStyle);
                         t.Cell().Text(shipment.Mixed == true ? "SÍ" : "NO").FontSize(7).Style(valueStyle);
@@ -1215,83 +1240,68 @@ namespace GenericApp.API.Controllers
 
                 var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
 
-                var season = await _repository.FirstOrDefault<Season>(x => x.SeasonYear == model.SeasonYear);
-                if (season == null)
-                {
-                    season = new Season
-                    {
-                        Name = model.SeasonYear.ToString(),
-                        SeasonYear = model.SeasonYear,
-                        IdCompany = model.IdCompany ?? 0,
-                        IsActive = true,
-                        IsDeleted = false,
-                        IsClosed = false
-                    };
-                    await _repository.Add(season);
+                var manifests = model.Manifests ?? new List<ManifestDTO>();
+                var seasonIds = manifests.Select(m => m.IdSeason).Distinct().ToList();
+                if (model.IdCompany is null or <= 0 || manifests.Count == 0 || manifests.Any(m => m.IdShipment != 0) ||
+                    seasonIds.Count != 1 || !seasonIds[0].HasValue || seasonIds[0] <= 0)
+                    return BadRequest(new ApiResponse { Message = "Seleccione una compañía y una única temporada para el embarque." });
 
-                }
+                var seasonsQuery = await _repository.Query<Season>();
+                if (!await seasonsQuery.AnyAsync(s => s.IdSeason == seasonIds[0] && !(s.IsDeleted ?? false)))
+                    return BadRequest(new ApiResponse { Message = "Seleccione una temporada registrada." });
 
-                var shipmentDB = _mapper.Map<Shipment>(model);
-                shipmentDB.CreationDate = DateTime.UtcNow;
-                shipmentDB.IdUser = user.Id;
-                shipmentDB.IdShipmentStatus = (int)ShipmentsStatus.Activa;
-                shipmentDB.IsDeleted = false;
-                var shipmentsQuery = await _repository.Query<Shipment>();
-                var lastShipmentNo = await shipmentsQuery.Where(s => s.IdCompany == shipmentDB.IdCompany).OrderByDescending(x => x.IdShipment).Select(x => x.ShipmentNo).FirstOrDefaultAsync() ?? 0;
-                shipmentDB.ShipmentNo = lastShipmentNo + 1;
-                if (model.Manifests != null && model.Manifests.Any())
+                return await _repository.ExecuteSerializableAsync<ActionResult>(async () =>
                 {
+                    var shipmentDB = _mapper.Map<Shipment>(model);
+                    shipmentDB.CreationDate = DateTime.UtcNow;
+                    shipmentDB.IdUser = user.Id;
+                    shipmentDB.IdShipmentStatus = (int)ShipmentsStatus.Activa;
+                    shipmentDB.IsDeleted = false;
+                    var shipmentsQuery = await _repository.Query<Shipment>();
+                    var lastShipmentNo = await shipmentsQuery
+                        .Where(s => s.IdCompany == shipmentDB.IdCompany && s.Manifests.Any(m => m.IdSeason == seasonIds[0]))
+                        .MaxAsync(s => s.ShipmentNo) ?? 0;
+                    var manifestsQuery = await _repository.Query<Manifest>();
+                    var lastManifestNo = await manifestsQuery
+                        .Where(m => m.IdShipmentNavigation.IdCompany == shipmentDB.IdCompany && m.IdSeason == seasonIds[0])
+                        .MaxAsync(m => m.ManifestNo) ?? 0;
+                    shipmentDB.ShipmentNo = checked(Math.Max(lastShipmentNo, lastManifestNo) + 1);
                     shipmentDB.Manifests = new List<Manifest>();
 
-                    foreach (var manifestDto in model.Manifests)
+                    foreach (var manifestDto in manifests)
                     {
-                        if (manifestDto.IdShipment == 0)
+                        var manifestDB = _mapper.Map<Manifest>(manifestDto);
+                        manifestDB.CreationDate = DateTime.UtcNow;
+                        manifestDB.IdSeason = manifestDto.IdSeason.Value;
+                        manifestDB.IdCompany = shipmentDB.IdCompany;
+                        manifestDB.ManifestNo = shipmentDB.ShipmentNo;
+                        manifestDB.IdManifestStatus = (int)ManifestStatusEnum.Activa;
+                        manifestDB.IsDeleted = false;
+                        manifestDB.ExitDate = manifestDto.ExitDate != null ? DateTime.ParseExact(manifestDto.ExitDate, "HH:mm", null) : DateTime.MinValue;
+                        if (manifestDto.ManifestPallets != null)
                         {
-                            var manifestDB = _mapper.Map<Manifest>(manifestDto);
-
-                            manifestDB.CreationDate = DateTime.UtcNow;
-                            manifestDB.IdSeason = season.IdSeason;
-                            manifestDB.ManifestNo = shipmentDB.ShipmentNo;
-                            manifestDB.IdManifestStatus = (int)ManifestStatusEnum.Activa;
-                            manifestDB.IsDeleted = false;
-                            manifestDB.ExitDate = manifestDto.ExitDate != null ? DateTime.ParseExact(manifestDto.ExitDate, "HH:mm", null) : DateTime.MinValue;
-                            if (manifestDto.ManifestPallets != null)
+                            manifestDB.ManifestPallets = manifestDto.ManifestPallets.Select(palletDto =>
                             {
-                                manifestDB.ManifestPallets = manifestDto.ManifestPallets.Select(palletDto =>
+                                var palletDB = _mapper.Map<ManifestPallet>(palletDto);
+                                if (palletDto.ManifestPalletLoadings != null)
                                 {
-                                    var palletDB = _mapper.Map<ManifestPallet>(palletDto);
-                                    if (palletDto.ManifestPalletLoadings != null)
+                                    palletDB.ManifestPalletLoadings = palletDto.ManifestPalletLoadings.Select(loadDto =>
                                     {
-                                        palletDB.ManifestPalletLoadings = palletDto.ManifestPalletLoadings.Select(loadDto =>
-                                        {
-                                            var loadDB = _mapper.Map<ManifestPalletLoading>(loadDto);
-                                            return loadDB;
-                                        }).ToList();
-                                    }
-                                    return palletDB;
-                                }).ToList();
-                            }
-
-                            shipmentDB.Manifests.Add(manifestDB);
+                                        var loadDB = _mapper.Map<ManifestPalletLoading>(loadDto);
+                                        return loadDB;
+                                    }).ToList();
+                                }
+                                return palletDB;
+                            }).ToList();
                         }
+
+                        shipmentDB.Manifests.Add(manifestDB);
                     }
-                }
 
-                var result = await _repository.Add(shipmentDB);
-
-                if (!result)
-                    return BadRequest(new ApiResponse { Message = "Error al crear el Shipment y sus objetos asociados." });
-
-                var createdShipmentQuery = await _repository.Query<Shipment>();
-                var createdShipment = await createdShipmentQuery
-                .Include(s => s.Manifests!)
-                    .ThenInclude(m => m.ManifestPallets!)
-                        .ThenInclude(p => p.ManifestPalletLoadings)
-                .Include(s => s.IdShipmentStatusNavigation)
-                .FirstOrDefaultAsync(s => s.IdShipment == shipmentDB.IdShipment);
-
-                var resultDTO = _mapper.Map<ShipmentDTO>(createdShipment);
-                return Ok(new ApiResponse());
+                    _repository.AddPending(shipmentDB);
+                    await _repository.SaveChangesAsync();
+                    return Ok(new ApiResponse());
+                });
             }
             catch (Exception ex)
             {
@@ -1316,6 +1326,22 @@ namespace GenericApp.API.Controllers
                 if (shipmentDB == null)
                     return NotFound(new ApiResponse { Message = "Shipment no encontrado." });
 
+                var incomingManifests = model.Manifests ?? new List<ManifestDTO>();
+                var existingSeasonIds = shipmentDB.Manifests.Select(m => m.IdSeason).Distinct().ToList();
+                foreach (var manifest in incomingManifests)
+                {
+                    var existing = shipmentDB.Manifests.FirstOrDefault(m => m.IdManifest == manifest.IdManifest && m.IdManifest > 0);
+                    if (existing != null)
+                    {
+                        if (manifest.IdSeason.HasValue && manifest.IdSeason != existing.IdSeason)
+                            return BadRequest(new ApiResponse { Message = "No se puede cambiar la temporada de un embarque. Elimínelo y cree uno nuevo." });
+                    }
+                    else if (existingSeasonIds.Count != 1 || manifest.IdSeason != existingSeasonIds[0])
+                    {
+                        return BadRequest(new ApiResponse { Message = "Los manifiestos nuevos deben pertenecer a la temporada original del embarque." });
+                    }
+                }
+
                 // ---------------------------------------------------------
                 // 2. ACTUALIZACIÓN MANUAL: SHIPMENT (Padre)
                 // ---------------------------------------------------------
@@ -1331,7 +1357,6 @@ namespace GenericApp.API.Controllers
                 // ---------------------------------------------------------
                 // 3. ACTUALIZACIÓN MANUAL: MANIFESTS (Hijos)
                 // ---------------------------------------------------------
-                var incomingManifests = model.Manifests ?? new List<ManifestDTO>();
 
                 // 3.1 Detectar eliminados (Están en BD pero NO en el JSON entrante) -> IsDeleted = true
                 foreach (var existingManifest in shipmentDB.Manifests)
@@ -1358,7 +1383,6 @@ namespace GenericApp.API.Controllers
 
                         if (mDto.TemperatureTrailerBoxC.HasValue) manifestDB.TemperatureTrailerBoxC = mDto.TemperatureTrailerBoxC.Value;
                         if (mDto.TemperatureTrailerBoxF.HasValue) manifestDB.TemperatureTrailerBoxF = mDto.TemperatureTrailerBoxF.Value;
-                        if (mDto.IdSeason.HasValue) manifestDB.IdSeason = mDto.IdSeason.Value;
                         if (mDto.IdDriver.HasValue) manifestDB.IdDriver = mDto.IdDriver.Value;
                         if (mDto.TrailerPlate != null) manifestDB.TrailerPlate = mDto.TrailerPlate;
                         if (mDto.TrailerBoxPlate != null) manifestDB.TrailerBoxPlate = mDto.TrailerBoxPlate;
@@ -1385,11 +1409,13 @@ namespace GenericApp.API.Controllers
                             CreationDate = DateTime.UtcNow,
                             IdManifestStatus = 1, // Valor por defecto o el que corresponda
                             IdShipment = shipmentDB.IdShipment,
+                            IdCompany = shipmentDB.IdCompany,
+                            ManifestNo = shipmentDB.ShipmentNo,
 
                             // Campos mapeados manualmente
                             TemperatureTrailerBoxC = mDto.TemperatureTrailerBoxC,
                             TemperatureTrailerBoxF = mDto.TemperatureTrailerBoxF,
-                            IdSeason = mDto.IdSeason ?? 0, // Asumiendo int no nullable en BD, usar 0 o valor default
+                            IdSeason = mDto.IdSeason.Value,
                             IdDriver = mDto.IdDriver ?? 0,
                             TrailerPlate = mDto.TrailerPlate,
                             TrailerBoxPlate = mDto.TrailerBoxPlate,

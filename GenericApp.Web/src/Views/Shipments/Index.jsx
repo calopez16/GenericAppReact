@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import {
     Box, Typography, TextField, Button,
     TablePagination, useMediaQuery, useTheme, LinearProgress,
-    Paper, Avatar, IconButton, ClickAwayListener, Tooltip
+    Paper, Avatar, IconButton, ClickAwayListener, Tooltip, MenuItem
 } from '@mui/material';
 import SearchIcon from '@mui/icons-material/Search';
 import AddIcon from '@mui/icons-material/Add';
@@ -26,6 +26,14 @@ function ShipmentsIndex() {
     const { setLoading, companySelected } = useContext(AppContext);
 
     const [shipments, setShipments] = useState([]);
+    const [seasons, setSeasons] = useState([]);
+    const [seasonId, setSeasonId] = useState('');
+    const [shipmentDateFrom, setShipmentDateFrom] = useState('');
+    const [shipmentDateTo, setShipmentDateTo] = useState('');
+    const [seasonsLoading, setSeasonsLoading] = useState(true);
+    const [seasonsFailed, setSeasonsFailed] = useState(false);
+    const [seasonsLoadVersion, setSeasonsLoadVersion] = useState(0);
+    const [refreshVersion, setRefreshVersion] = useState(0);
     const [page, setPage] = useState(0);
     const [rowsPerPage, setRowsPerPage] = useState(5);
     const [totalShipments, setTotalShipments] = useState(0);
@@ -43,6 +51,7 @@ function ShipmentsIndex() {
 
     const theme = useTheme();
     const isSmallScreen = useMediaQuery(theme.breakpoints.down('md'));
+    const dateRangeInvalid = !!shipmentDateFrom && !!shipmentDateTo && shipmentDateFrom > shipmentDateTo;
 
     useEffect(() => {
         const timerId = setTimeout(() => setDebouncedSearchTerm(searchTerm), 500);
@@ -50,22 +59,68 @@ function ShipmentsIndex() {
     }, [searchTerm]);
 
     useEffect(() => {
+        let cancelled = false;
+        const loadSeasons = async () => {
+            setSeasonsLoading(true);
+            setSeasonsFailed(false);
+            try {
+                const response = await shipmentDataService.getSeasons();
+                if (!response?.success || !Array.isArray(response.data)) throw new Error('Unable to load seasons');
+                if (cancelled) return;
+                const activeSeasons = response.data.filter(season => season.isActive === true);
+                setSeasons(activeSeasons);
+                const currentSeason = activeSeasons.find(season => !season.isClosed);
+                const defaultSeason = currentSeason || activeSeasons[0];
+                setSeasonId(defaultSeason ? String(defaultSeason.idSeason) : '');
+            } catch (error) {
+                if (!cancelled) {
+                    setSeasonsFailed(true);
+                    ShowMessage(t('season_loadError'), 'error');
+                    console.error('Error loading seasons:', error);
+                }
+            } finally {
+                if (!cancelled) setSeasonsLoading(false);
+            }
+        };
+        loadSeasons();
+        return () => { cancelled = true; };
+    }, [seasonsLoadVersion]);
+
+    useEffect(() => {
+        setPage(0);
+    }, [companySelected?.idCompany]);
+
+    useEffect(() => {
+        if (seasonsLoading || seasonsFailed || !companySelected?.idCompany) return;
+        if (!seasonId || dateRangeInvalid) {
+            setShipments([]);
+            setTotalShipments(0);
+            setPageLoading(false);
+            return;
+        }
+        let cancelled = false;
         const loadShipments = async () => {
             try {
                 setPageLoading(true);
-                const response = await manifestDataService.getDataCompanyPagination(companySelected.idCompany, page + 1, rowsPerPage, debouncedSearchTerm);
-                if (response.data) {
-                    setShipments(response.data.data || []);
-                    setTotalShipments(response.data.totalCount || 0);
-                }
+                const response = await manifestDataService.getDataCompanyPagination(companySelected.idCompany, page + 1, rowsPerPage, debouncedSearchTerm, seasonId, shipmentDateFrom, shipmentDateTo);
+                if (!response?.success || !response.data) throw new Error('Unable to load shipments');
+                if (cancelled) return;
+                setShipments(response.data.data || []);
+                setTotalShipments(response.data.totalCount || 0);
             } catch (error) {
-                ShowMessage(t('error'), 'error');
+                if (!cancelled) {
+                    setShipments([]);
+                    setTotalShipments(0);
+                    ShowMessage(t('error'), 'error');
+                    console.error('Error loading shipments:', error);
+                }
             } finally {
-                setPageLoading(false);
+                if (!cancelled) setPageLoading(false);
             }
         };
         loadShipments();
-    }, [page, rowsPerPage, debouncedSearchTerm,companySelected]);
+        return () => { cancelled = true; };
+    }, [page, rowsPerPage, debouncedSearchTerm, companySelected?.idCompany, seasonId, shipmentDateFrom, shipmentDateTo, dateRangeInvalid, seasonsLoading, seasonsFailed, refreshVersion]);
 
     const handleSearchChange = (e) => {
         setSearchTerm(e.target.value);
@@ -78,6 +133,7 @@ function ShipmentsIndex() {
             setTimeout(() => searchInputRef.current?.focus(), 100);
         } else if (searchTerm !== '') {
             setSearchTerm('');
+            setPage(0);
         } else {
             setIsSearchExpanded(false);
         }
@@ -160,7 +216,8 @@ function ShipmentsIndex() {
             const res = await shipmentDataService.deleteData(shipmentToDelete.idShipment);
             if (res.isSuccess || res.success) {
                 ShowMessage(t('recordDeleted'), 'success');
-                setShipments(prev => prev.filter(s => s.idShipment !== shipmentToDelete.idShipment));
+                setPage(0);
+                setRefreshVersion(version => version + 1);
             }
         } catch (error) {
             ShowMessage(t('error'), 'error');
@@ -206,7 +263,7 @@ function ShipmentsIndex() {
         handleExportManifest,
         handleExportRemision,
         handleOpenBitacoraModal,
-        isSearch: searchTerm !== '',
+        isSearch: searchTerm !== '' || !!seasonId || !!shipmentDateFrom || !!shipmentDateTo,
         rowsPerPage
     };
 
@@ -309,11 +366,54 @@ function ShipmentsIndex() {
                 </Box>
             </Paper>
 
-            {pageLoading && <LinearProgress sx={{ mb: 2, borderRadius: 1 }} />}
+            <Paper elevation={0} sx={{ p: 2, mb: 2, borderRadius: 2, border: '1px solid', borderColor: 'divider', display: 'flex', flexWrap: 'wrap', gap: 2 }}>
+                <TextField
+                    select
+                    size="small"
+                    label={t('season')}
+                    value={seasonId}
+                    required
+                    disabled={seasonsLoading || seasonsFailed || seasons.length === 0}
+                    onChange={(event) => { setSeasonId(event.target.value); setPage(0); }}
+                    helperText={!seasonsLoading && !seasonsFailed ? seasons.length === 0 ? t('season_noRegistered') : !seasons.some(season => season.isActive && !season.isClosed) ? t('season_noOpenFilter') : '' : ''}
+                    sx={{ width: { xs: '100%', sm: 240 } }}
+                >
+                    {seasons.map(season => <MenuItem key={season.idSeason} value={String(season.idSeason)}>{season.name || season.idSeason}</MenuItem>)}
+                </TextField>
+                <TextField
+                    size="small"
+                    type="date"
+                    label={t('initialDate')}
+                    value={shipmentDateFrom}
+                    onChange={(event) => {
+                        const value = event.target.value;
+                        setShipmentDateFrom(value);
+                        if (value && !shipmentDateTo) setShipmentDateTo(value);
+                        setPage(0);
+                    }}
+                    InputLabelProps={{ shrink: true }}
+                    sx={{ width: { xs: '100%', sm: 240 } }}
+                />
+                <TextField
+                    size="small"
+                    type="date"
+                    label={t('endDate')}
+                    value={shipmentDateTo}
+                    onChange={(event) => { setShipmentDateTo(event.target.value); setPage(0); }}
+                    InputLabelProps={{ shrink: true }}
+                    error={dateRangeInvalid}
+                    helperText={dateRangeInvalid ? t('shipmentDate_rangeError') : ''}
+                    sx={{ width: { xs: '100%', sm: 240 } }}
+                />
+                {(shipmentDateFrom || shipmentDateTo) && <Button startIcon={<CloseIcon />} onClick={() => { setShipmentDateFrom(''); setShipmentDateTo(''); setPage(0); }}>{t('shipmentDate_clear')}</Button>}
+                {seasonsFailed && <Button onClick={() => setSeasonsLoadVersion(version => version + 1)}>{t('season_retry')}</Button>}
+            </Paper>
 
-            {isSmallScreen ? <ShipmentCardList {...commonListProps} /> : <ShipmentListTable {...commonListProps} />}
+            {(seasonsLoading || (seasonId && pageLoading)) && <LinearProgress sx={{ mb: 2, borderRadius: 1 }} />}
 
-            <TablePagination
+            {!seasonsFailed && seasonId && !dateRangeInvalid && (isSmallScreen ? <ShipmentCardList {...commonListProps} /> : <ShipmentListTable {...commonListProps} />)}
+
+            {!seasonsFailed && seasonId && !dateRangeInvalid && <TablePagination
                 rowsPerPageOptions={[5, 10, 25]}
                 component="div"
                 count={totalShipments}
@@ -325,7 +425,7 @@ function ShipmentsIndex() {
                 labelDisplayedRows={({ from, to, count }) =>
                     `${from}-${to} ${t('of')} ${count !== -1 ? count : `${t('moreThan')} ${to}`}`
                 }
-            />
+            />}
 
             <ConfirmationModal
                 open={isConfirmDeleteModalOpen}

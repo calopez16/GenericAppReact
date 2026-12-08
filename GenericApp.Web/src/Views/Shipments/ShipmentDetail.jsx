@@ -374,7 +374,7 @@ const ShipmentDetail = () => {
 
                             <Grid container spacing={3} sx={{ mb: 4 }}>
                                 <Grid size={{ xs: 3, md: 4, xl: 2 }}>
-                                    <DetailItem label={t('Season')} value={manifest.seasonYear} />
+                                    <DetailItem label={t('season')} value={manifest.idSeasonNavigation?.name || manifest.seasonYear} />
                                 </Grid>
                                 <Grid size={{ xs: 5, md: 4, xl: 2 }}>
                                     <DetailItem label={t('RegFdaNo')} value={shipment.idCompanyNavigation?.regFdaNo || manifest.regFdaNo} />

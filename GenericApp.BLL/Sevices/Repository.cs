@@ -1,6 +1,7 @@
 ﻿using GenericApp.BLL.Sevices.Interface;
 using GenericApp.Data;
 using Microsoft.EntityFrameworkCore;
+using System.Data;
 using System.Linq.Expressions;
 
 namespace GenericApp.BLL.Sevices
@@ -16,6 +17,24 @@ namespace GenericApp.BLL.Sevices
         {
             if (_context != null)
                 _context.Dispose();
+        }
+
+        public void AddPending<T>(T entity) where T : class
+        {
+            _context.Set<T>().Add(entity);
+        }
+
+        public Task<int> SaveChangesAsync()
+        {
+            return _context.SaveChangesAsync();
+        }
+
+        public async Task<T> ExecuteSerializableAsync<T>(Func<Task<T>> operation)
+        {
+            await using var transaction = await _context.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+            var result = await operation();
+            await transaction.CommitAsync();
+            return result;
         }
 
         public async Task<bool> Add<T>(T entity) where T : class

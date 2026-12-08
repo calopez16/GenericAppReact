@@ -20,7 +20,7 @@ const FooterComponent = () => {
             }}
         >
             <Typography variant="body2" component="p">
-                &copy; {companySelected.name } {new Date().getFullYear()}.
+                &copy; {companySelected?.name??"" } {new Date().getFullYear()}.
             </Typography>
         </Box>
     );
