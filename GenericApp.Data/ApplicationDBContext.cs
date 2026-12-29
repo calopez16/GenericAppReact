@@ -560,8 +560,8 @@ namespace GenericApp.Data
                 ConcurrencyStamp = ADMIN_ID
             };
 
-            var passwordHasher = new PasswordHasher<IdentityUser>();
-            adminUser.PasswordHash = passwordHasher.HashPassword(adminUser, "@dmin123!");
+            // Hash fijo (el mismo de las migraciones): EF Core 9+ exige datos semilla deterministas.
+            adminUser.PasswordHash = "AQAAAAEAACcQAAAAEEjh+ptmVFDmMVXuir9Bhi6K351IvuS1jQKjHojUAJH5sREOSGxx93HnNkQYeIfMcg==";
 
             modelBuilder.Entity<IdentityUser>().HasData(adminUser);
 

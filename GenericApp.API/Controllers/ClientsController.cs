@@ -123,12 +123,12 @@ namespace GenericApp.API.Controllers
         [Authorize(AuthenticationSchemes = JwtBearerDefaults.AuthenticationScheme, Policy = nameof(AppPolicies.User), Roles = nameof(AppRoles.Administrator))]
         public async Task<ActionResult> AddClient([FromBody] ClientDTO model)
         {
-            var clientExists = await _repository.FirstOrDefault<Client>(x => (x.Name.ToLower().Equals(model.Name.ToLower()) || (!model.Rfc.IsNullOrEmpty() && x.Rfc.ToLower().Equals(model.Rfc.ToLower()))) && !(x.IsDeleted ?? false));
+            var clientExists = await _repository.FirstOrDefault<Client>(x => (x.Name.ToLower().Equals(model.Name.ToLower()) || (!string.IsNullOrEmpty(model.Rfc) && x.Rfc.ToLower().Equals(model.Rfc.ToLower()))) && !(x.IsDeleted ?? false));
             if (clientExists != null)
                 return Conflict(
                     new ApiResponse
                     {
-                        Conflict = $"{(clientExists.Name.ToLower().Equals(model.Name.ToLower()) ? model.Name : "")}, {(!model.Rfc.IsNullOrEmpty() && clientExists.Rfc.ToLower().Equals(model.Rfc.ToLower()) ? model.Rfc : "")}"
+                        Conflict = $"{(clientExists.Name.ToLower().Equals(model.Name.ToLower()) ? model.Name : "")}, {(!string.IsNullOrEmpty(model.Rfc) && clientExists.Rfc.ToLower().Equals(model.Rfc.ToLower()) ? model.Rfc : "")}"
                     }
                 );
 
@@ -150,12 +150,12 @@ namespace GenericApp.API.Controllers
         [Authorize(AuthenticationSchemes = JwtBearerDefaults.AuthenticationScheme, Policy = nameof(AppPolicies.User), Roles = nameof(AppRoles.Administrator))]
         public async Task<ActionResult> UpdateClient([FromBody] ClientDTO model)
         {
-            var clientExists = await _repository.FirstOrDefault<Client>(x => x.IdClient != model.IdClient && (x.Name.ToLower().Equals(model.Name.ToLower()) || (!model.Rfc.IsNullOrEmpty() && x.Rfc.ToLower().Equals(model.Rfc.ToLower()))) && !(x.IsDeleted ?? false));
+            var clientExists = await _repository.FirstOrDefault<Client>(x => x.IdClient != model.IdClient && (x.Name.ToLower().Equals(model.Name.ToLower()) || (!string.IsNullOrEmpty(model.Rfc) && x.Rfc.ToLower().Equals(model.Rfc.ToLower()))) && !(x.IsDeleted ?? false));
             if (clientExists != null)
                 return Conflict(
                     new ApiResponse
                     {
-                        Conflict = $"{(clientExists.Name.ToLower().Equals(model.Name.ToLower()) ? model.Name : "")}, {(!clientExists.Rfc.IsNullOrEmpty() && clientExists.Rfc.ToLower().Equals(model.Rfc.ToLower()) ? model.Rfc : "")}"
+                        Conflict = $"{(clientExists.Name.ToLower().Equals(model.Name.ToLower()) ? model.Name : "")}, {(!string.IsNullOrEmpty(clientExists.Rfc) && clientExists.Rfc.ToLower().Equals(model.Rfc.ToLower()) ? model.Rfc : "")}"
                     }
                 );
 
