@@ -72,6 +72,8 @@ const ContractWizardModal = ({ open, onClose, onComplete, onSeasonChanged, seaso
     const [activeStep, setActiveStep] = useState(0);
     const [selectedEmployee, setSelectedEmployee] = useState(null);
     const [signatureDate, setSignatureDate] = useState(getCurrentLocalDateTimeValue);
+    const [contractExpiration, setContractExpiration] = useState('');
+    const [loadingExpiration, setLoadingExpiration] = useState(false);
     const [selectedTemplates, setSelectedTemplates] = useState([]);
     const [signatureData, setSignatureData] = useState(null);
     const [isSignatureModalOpen, setIsSignatureModalOpen] = useState(false);
@@ -267,6 +269,35 @@ const ContractWizardModal = ({ open, onClose, onComplete, onSeasonChanged, seaso
     }, [employeeSearchTerm, companySelected, open, activeStep]);
 
     useEffect(() => {
+        let cancelled = false;
+        setContractExpiration('');
+        if (!open || !selectedEmployee?.idEmployee) {
+            setLoadingExpiration(false);
+            return;
+        }
+
+        const loadExpiration = async () => {
+            setLoadingExpiration(true);
+            try {
+                const response = await employeeService.getEmployeeById(selectedEmployee.idEmployee);
+                if (!response?.success) throw new Error('Unable to load employee');
+                const date = response.data?.employeeWorkInformations?.[0]?.contractExpiration;
+                if (!cancelled) setContractExpiration(date && !date.startsWith('0001-01-01') ? date.substring(0, 10) : '');
+            } catch (error) {
+                if (!cancelled) {
+                    console.error('Error loading contract expiration:', error);
+                    ShowMessage(t('error'), 'error');
+                }
+            } finally {
+                if (!cancelled) setLoadingExpiration(false);
+            }
+        };
+
+        loadExpiration();
+        return () => { cancelled = true; };
+    }, [open, selectedEmployee?.idEmployee]);
+
+    useEffect(() => {
         const loadTemplates = async () => {
             if (!companySelected?.idCompany || !open || activeStep !== 1) return;
             try {
@@ -308,10 +339,12 @@ const ContractWizardModal = ({ open, onClose, onComplete, onSeasonChanged, seaso
                     idEmployee: selectedEmployee.idEmployee,
                     idCompany: companySelected.idCompany,
                     templateIds: selectedTemplates.map(t => t.idTemplate),
-                    signatureDate: signatureDate || null
+                    signatureDate: signatureDate || null,
+                    contractExpiration
                 };
 
                 const response = await contractService.getPreview(payload);
+                if (!response?.success) throw new Error('Unable to generate preview');
                 const blob = new Blob([response.data], { type: 'application/pdf' });
                 const url = URL.createObjectURL(blob);
                 setPdfPreviewUrl(url);
@@ -333,7 +366,7 @@ const ContractWizardModal = ({ open, onClose, onComplete, onSeasonChanged, seaso
                 URL.revokeObjectURL(pdfPreviewUrl);
             }
         };
-    }, [activeStep, selectedEmployee, selectedTemplates, showPreview, signatureDate]);
+    }, [activeStep, selectedEmployee, selectedTemplates, showPreview, signatureDate, contractExpiration]);
 
     const handleNext = () => {
         setActiveStep((prev) => prev + 1);
@@ -347,6 +380,7 @@ const ContractWizardModal = ({ open, onClose, onComplete, onSeasonChanged, seaso
         setActiveStep(0);
         setSelectedEmployee(null);
         setSignatureDate(getCurrentLocalDateTimeValue());
+        setContractExpiration('');
         setEmployeeSearchTerm('');
         setSignatureData(null);
         setIsSaving(false);
@@ -373,10 +407,12 @@ const ContractWizardModal = ({ open, onClose, onComplete, onSeasonChanged, seaso
                 idEmployee: selectedEmployee.idEmployee,
                 idCompany: companySelected.idCompany,
                 templateIds: selectedTemplates.map(t => t.idTemplate),
-                signatureDate: signatureDate || null
+                signatureDate: signatureDate || null,
+                contractExpiration
             };
 
             const response = await contractService.getPreview(payload);
+            if (!response?.success) throw new Error('Unable to generate preview');
             const blob = new Blob([response.data], { type: 'application/pdf' });
             const url = URL.createObjectURL(blob);
             setPdfPreviewUrl(url);
@@ -424,7 +460,8 @@ const ContractWizardModal = ({ open, onClose, onComplete, onSeasonChanged, seaso
                     templateIds: selectedTemplates.map(t => t.idTemplate),
                     signatureBase64: base64Image, // Enviado directamente
                     signatureString: sigString,
-                    signatureDate: signatureDate || null
+                    signatureDate: signatureDate || null,
+                    contractExpiration
                 };
 
                 const result = await contractService.addData(payload, true);
@@ -505,6 +542,8 @@ const ContractWizardModal = ({ open, onClose, onComplete, onSeasonChanged, seaso
     };
 
     const isStepValid = () => {
+        if (activeStep > 0 && (!selectedEmployee || !signatureDate || !contractExpiration || loadingExpiration)) return false;
+        if (showPreview && activeStep === 2 && loadingPreview) return false;
         if (activeStep === signatureStepIndex && isAdminUser) return true;
         if (showPreview) {
             switch (activeStep) {
@@ -673,6 +712,16 @@ const ContractWizardModal = ({ open, onClose, onComplete, onSeasonChanged, seaso
                             value={signatureDate}
                             onChange={(event) => setSignatureDate(event.target.value)}
                             InputLabelProps={{ shrink: true }}
+                            required
+                        />
+                        <TextField
+                            sx={{ mb: 2, ml: { sm: 2 }, width: 280, maxWidth: '100%' }}
+                            label={t('employee_contractExpiration')}
+                            type="date"
+                            value={contractExpiration}
+                            onChange={(event) => setContractExpiration(event.target.value)}
+                            InputLabelProps={{ shrink: true }}
+                            disabled={loadingExpiration}
                             required
                         />
                         <Box sx={{ mb: 2, display: 'flex', alignItems: 'center', gap: 1 }}>
@@ -1059,6 +1108,7 @@ const ContractWizardModal = ({ open, onClose, onComplete, onSeasonChanged, seaso
                         <Button
                             variant="outlined"
                             onClick={handleBack}
+                            disabled={loadingPreview}
                             startIcon={<ArrowBackIcon />}
                         >
                             {t('back') || 'Atrás'}

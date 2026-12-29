@@ -21,6 +21,8 @@ import { ShowMessage } from '@helpers/NotificationService';
 import { DataAPIEmployeesService } from '@data/Employees/Data';
 import EmptyData from '@layout/EmptyData';
 
+const normalizeRfc = value => value.replace(/[^\p{L}\p{Nd}]/gu, '');
+
 const INITIAL_FORM = {
     idEmployee: null,
     clave: '',
@@ -79,7 +81,7 @@ const EmployeeFormModal = ({ open, handleClose, data, isEditing, setData, idComp
                     apellidoPaterno: data.apellidoPaterno ?? '',
                     apellidoMaterno: data.apellidoMaterno ?? '',
                     address: data.address ?? '',
-                    rfc: data.rfc ?? '',
+                    rfc: normalizeRfc(data.rfc ?? ''),
                     curp: data.curp ?? '',
                     imss: data.imss ?? '',
                     genre: data.genre ?? '',
@@ -104,7 +106,7 @@ const EmployeeFormModal = ({ open, handleClose, data, isEditing, setData, idComp
 
     const handleChange = (e) => {
         const { name, value } = e.target;
-        setFormData(prev => ({ ...prev, [name]: value }));
+        setFormData(prev => ({ ...prev, [name]: name === 'rfc' ? normalizeRfc(value) : value }));
     };
 
     const handleWorkInfoChange = (e) => {

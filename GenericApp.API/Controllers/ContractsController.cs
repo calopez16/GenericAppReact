@@ -347,7 +347,7 @@ namespace GenericApp.API.Controllers
 
                 var employeeQuery = await _repository.Query<Employee>();
                 var employee = await Task.FromResult(employeeQuery
-                    .Where(x => x.IdEmployee == model.IdEmployee && !(x.IsDeleted ?? false))
+                    .Where(x => x.IdEmployee == model.IdEmployee && x.IdCompany == model.IdCompany && !(x.IsDeleted ?? false))
                     .Include(x => x.EmployeeWorkInformations)
                     .Include(x => x.Beneficiaries)
                         .ThenInclude(b => b.IdEmployeeRelationshipTypeNavigation)
@@ -369,6 +369,8 @@ namespace GenericApp.API.Controllers
 
                 if (templates.Count == 0)
                     return BadRequest(new ApiResponse { Message = "No valid templates found" });
+
+                ApplyContractExpiration(employee, model.ContractExpiration);
 
                 var documentName = $"Contrato_{employee.Nombre}_{employee.ApellidoPaterno}_{DateTime.Now:yyyyMMddHHmmss}.pdf";
                 var contractsFolder = Path.Combine(_env.WebRootPath, _configuration["contractsSettings:contractsPath"] ?? "contratos");
@@ -519,7 +521,7 @@ namespace GenericApp.API.Controllers
 
                 var employeeQuery = await _repository.Query<Employee>();
                 var employee = await Task.FromResult(employeeQuery
-                    .Where(x => x.IdEmployee == model.IdEmployee && !(x.IsDeleted ?? false))
+                    .Where(x => x.IdEmployee == model.IdEmployee && x.IdCompany == model.IdCompany && !(x.IsDeleted ?? false))
                     .Include(x => x.EmployeeWorkInformations)
                     .Include(x => x.Beneficiaries)
                         .ThenInclude(b => b.IdEmployeeRelationshipTypeNavigation)
@@ -540,6 +542,8 @@ namespace GenericApp.API.Controllers
 
                 if (templates.Count == 0)
                     return BadRequest(new ApiResponse { Message = "No valid templates found" });
+
+                ApplyContractExpiration(employee, model.ContractExpiration);
 
                 var company = await _repository.FirstOrDefault<Company>(
                     x => x.IdCompany == model.IdCompany && !(x.IsDeleted ?? false));
@@ -624,6 +628,9 @@ namespace GenericApp.API.Controllers
                 pdfDocument.GeneratePdf(stream);
                 stream.Position = 0;
 
+                if (model.ContractExpiration.HasValue)
+                    await _repository.SaveChangesAsync();
+
                 var fileName = $"Preview_Contrato_{employee.Nombre}_{employee.ApellidoPaterno}.pdf";
                 return File(stream, "application/pdf", fileName);
             }
@@ -633,6 +640,27 @@ namespace GenericApp.API.Controllers
             }
         }
 
+
+        private void ApplyContractExpiration(Employee employee, DateTime? contractExpiration)
+        {
+            if (!contractExpiration.HasValue)
+                return;
+
+            var workInfo = employee.EmployeeWorkInformations.FirstOrDefault();
+            if (workInfo == null)
+            {
+                workInfo = new EmployeeWorkInformation
+                {
+                    IdEmployee = employee.IdEmployee,
+                    IsActive = true,
+                    IsDeleted = false
+                };
+                employee.EmployeeWorkInformations.Add(workInfo);
+                _repository.AddPending(workInfo);
+            }
+
+            workInfo.ContractExpiration = contractExpiration.Value.Date;
+        }
 
         /// <summary>
         /// Downloads a ZIP file containing the PDFs of the specified contract IDs.

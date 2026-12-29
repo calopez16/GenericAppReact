@@ -9,5 +9,6 @@ namespace GenericApp.API.Models
         public string? SignatureBase64 { get; set; }
         public string? SignatureString { get; set; }
         public DateTime? SignatureDate { get; set; }
+        public DateTime? ContractExpiration { get; set; }
     }
 }

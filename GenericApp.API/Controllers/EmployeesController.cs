@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using OfficeOpenXml;
 using System.Data;
+using System.Text;
 using System.Threading.Tasks;
 
 namespace GenericApp.API.Controllers
@@ -103,7 +104,7 @@ namespace GenericApp.API.Controllers
                     Telefono = GetVal(r, 7),
                     Ciudad = GetVal(r, 8),
                     Estado = GetVal(r, 9),
-                    RFC = GetVal(r, 10),
+                    RFC = NormalizeRfc(GetVal(r, 10)),
                     CURP = GetVal(r, 11),
                     IMSS = GetVal(r, 12),
                     Sexo = GetVal(r, 13),
@@ -452,6 +453,7 @@ namespace GenericApp.API.Controllers
                     }
 
                     employeeByClave.TryGetValue(clave, out var existing);
+                    row.RFC = NormalizeRfc(row.RFC);
 
                     if (existing == null)
                     {
@@ -537,6 +539,17 @@ namespace GenericApp.API.Controllers
             };
 
             return Ok(new ApiResponse { Data = result });
+        }
+
+        private static string? NormalizeRfc(string? value)
+        {
+            if (value == null) return null;
+
+            var result = new StringBuilder();
+            foreach (var character in value.EnumerateRunes())
+                if (Rune.IsLetterOrDigit(character))
+                    result.Append(character.ToString());
+            return result.ToString();
         }
 
         private static string? NormalizeGenre(string? val)
@@ -761,6 +774,7 @@ namespace GenericApp.API.Controllers
         [Authorize(AuthenticationSchemes = JwtBearerDefaults.AuthenticationScheme, Policy = nameof(AppPolicies.User), Roles = nameof(AppRoles.Administrator))]
         public async Task<ActionResult> AddEmployee([FromBody] EmployeeDTO model)
         {
+            model.RFC = NormalizeRfc(model.RFC);
             var employeeExists = await _repository.FirstOrDefault<Employee>(x =>
                 x.IdCompany == model.IdCompany &&
                 ((model.Clave.HasValue && x.Clave == model.Clave.Value) ||
@@ -810,6 +824,7 @@ namespace GenericApp.API.Controllers
         [Authorize(AuthenticationSchemes = JwtBearerDefaults.AuthenticationScheme, Policy = nameof(AppPolicies.User), Roles = nameof(AppRoles.Administrator))]
         public async Task<ActionResult> UpdateEmployee([FromBody] EmployeeDTO model)
         {
+            model.RFC = NormalizeRfc(model.RFC);
             var employeeExists = await _repository.FirstOrDefault<Employee>(x =>
                 x.IdEmployee != model.IdEmployee &&
                 x.IdCompany == model.IdCompany &&
